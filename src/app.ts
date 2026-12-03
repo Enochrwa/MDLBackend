@@ -22,6 +22,10 @@ import { apiPublicUrl, stateKey } from "./modules/oauth/oauth.config.js";
 import { createOAuthRouter } from "./modules/oauth/oauth.routes.js";
 import { createOAuthService } from "./modules/oauth/oauth.service.js";
 import type { OAuthIdentityRepository } from "./modules/oauth/oauth.repository.js";
+import type { AvatarRepository } from "./modules/users/avatar.js";
+import { createAccountService } from "./modules/auth/account.service.js";
+import { createAvatarRouter } from "./modules/users/avatar.routes.js";
+import { createProfilesRouter } from "./modules/users/profiles.routes.js";
 import type { ProviderAdapter, ProviderId } from "./modules/oauth/oauth.types.js";
 import { createSealer } from "./modules/oauth/seal.js";
 import { createAuthService } from "./modules/auth/auth.service.js";
@@ -46,6 +50,8 @@ import {
   applicantPlacementDto,
 } from "./modules/internships/internships.dto.js";
 import { createInternshipsRouter } from "./modules/internships/internships.routes.js";
+import { createExtrasService } from "./modules/internships/internships.extras.service.js";
+import type { ExtrasRepositories } from "./modules/internships/internships.extras.types.js";
 import { createInternshipService } from "./modules/internships/internships.service.js";
 import type {
   ApplicationRepository,
@@ -76,6 +82,8 @@ export interface AppDeps {
   /** Sign-in providers (Google, GitHub...) that are switched on, and where linked accounts are stored. */
   oauthProviders: Map<ProviderId, ProviderAdapter>;
   oauthIdentities: OAuthIdentityRepository;
+  avatars: AvatarRepository;
+  internshipExtras: ExtrasRepositories;
   internshipPostings: PostingRepository;
   internshipApplications: ApplicationRepository;
   internshipPlacements: PlacementRepository;
@@ -149,7 +157,12 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_GENERAL_PER_MINUTE }));
   app.use(originGuard(env.CORS_ORIGINS));
-  app.use(requireJson);
+  // Every body is JSON except a profile photo upload, whose body is the image itself (see avatar.routes.ts).
+  app.use((req, res, next) =>
+    req.path === "/api/v1/users/me/avatar" && req.method === "PUT"
+      ? next()
+      : requireJson(req, res, next),
+  );
   app.use(express.json({ limit: `${env.BODY_LIMIT_KB}kb`, strict: true }));
   app.use(rejectUnsafeKeys);
 
@@ -185,7 +198,11 @@ export function createApp(deps: AppDeps): Express {
     audit: deps.audit,
     now,
   });
+  const secretBox = createSecretBox(
+    env.TOTP_ENCRYPTION_KEY ?? "dev-only-insecure-totp-key-change-me!",
+  );
   const auth = createAuthService({
+    secretBox,
     hooks: {
       registered: (user, code, ctx) => referralService.onRegistered(user, code, ctx),
       activated: (userId) => referralService.onActivated(userId),
@@ -198,6 +215,21 @@ export function createApp(deps: AppDeps): Express {
     hasher: deps.hasher,
     breach: deps.breach,
     ...(deps.now === undefined ? {} : { now: deps.now }),
+  });
+  const account = createAccountService({
+    users: deps.users,
+    sessions: deps.sessions,
+    audit: deps.audit,
+    mailer: deps.mailer,
+    hasher: deps.hasher,
+    breach: deps.breach,
+    auth,
+    secretBox,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
+  });
+  const sensitiveLimiter = createLimiter({
+    windowMs: 15 * 60_000,
+    limit: env.RATE_LIMIT_AUTH_PER_15MIN,
   });
   const registrationOpen = async (): Promise<boolean> =>
     (await deps.settings.get()).settings.registration.open;
@@ -226,12 +258,14 @@ export function createApp(deps: AppDeps): Express {
       production,
       limiter: createLimiter({ windowMs: 15 * 60_000, limit: env.RATE_LIMIT_AUTH_PER_15MIN * 3 }),
       registrationOpen,
+      now,
     }),
   );
   app.use(
     "/api/v1/auth",
     createAuthRouter({
       auth,
+      account,
       cookie,
       limiter: createLimiter({ windowMs: 15 * 60_000, limit: env.RATE_LIMIT_AUTH_PER_15MIN }),
       registrationOpen,
@@ -249,6 +283,17 @@ export function createApp(deps: AppDeps): Express {
       redeemLimiter: createLimiter({ windowMs: 15 * 60_000, limit: 10 }),
     }),
   );
+  const internshipExtras = createExtrasService({
+    postings: deps.internshipPostings,
+    applications: deps.internshipApplications,
+    placements: deps.internshipPlacements,
+    users: deps.users,
+    extras: deps.internshipExtras,
+    audit: deps.audit,
+    mailer: deps.mailer,
+    maxOpenApplications: env.INTERNSHIP_MAX_OPEN_APPLICATIONS,
+    now,
+  });
   const internships = createInternshipService({
     postings: deps.internshipPostings,
     applications: deps.internshipApplications,
@@ -257,6 +302,13 @@ export function createApp(deps: AppDeps): Express {
     audit: deps.audit,
     mailer: deps.mailer,
     perSupervisor: env.INTERNSHIP_MAX_PER_SUPERVISOR,
+    profiles: deps.internshipExtras.profiles,
+    drafts: deps.internshipExtras.drafts,
+    maxOpenApplications: env.INTERNSHIP_MAX_OPEN_APPLICATIONS,
+    // When a posting first goes live, people whose alert matches it are emailed.
+    onPublished: async (posting) => {
+      await internshipExtras.notifyAlerts(posting);
+    },
     now,
   });
   app.use(
@@ -265,6 +317,7 @@ export function createApp(deps: AppDeps): Express {
       auth,
       cookie,
       internships,
+      extras: internshipExtras,
       applyLimiter: createLimiter({ windowMs: 60 * 60_000, limit: 10 }),
       writeLimiter: createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_LEARNING_PER_MINUTE }),
     }),
@@ -290,9 +343,7 @@ export function createApp(deps: AppDeps): Express {
       entitlements: deps.entitlements,
       unlockCodes: deps.unlockCodes,
       settings: deps.settings,
-      secretBox: createSecretBox(
-        env.TOTP_ENCRYPTION_KEY ?? "dev-only-insecure-totp-key-change-me!",
-      ),
+      secretBox,
       strictLimiter,
       now,
     }),
@@ -314,16 +365,66 @@ export function createApp(deps: AppDeps): Express {
       writeLimiter: createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_LEARNING_PER_MINUTE }),
     }),
   );
+  // The photo upload must be mounted before the users router, whose own routes would otherwise answer first.
+  app.use(
+    "/api/v1/users/me/avatar",
+    createAvatarRouter({
+      auth,
+      users: deps.users,
+      avatars: deps.avatars,
+      audit: deps.audit,
+      cookie,
+      limiter: createLimiter({ windowMs: 15 * 60_000, limit: 30 }),
+      now,
+    }),
+  );
+  app.use(
+    "/api/v1/profiles",
+    createProfilesRouter({
+      auth,
+      users: deps.users,
+      sessions: deps.sessions,
+      avatars: deps.avatars,
+      cookie,
+      searchLimiter: createLimiter({ windowMs: 60_000, limit: 30 }),
+      now,
+    }),
+  );
   app.use(
     "/api/v1/users",
     createUsersRouter({
       auth,
+      account,
+      sensitiveLimiter,
+      purgeGraceDays: env.ACCOUNT_PURGE_GRACE_DAYS,
+      revokeSignInMethods: async (userId) => {
+        await deps.oauthIdentities.removeAllForUser(userId);
+      },
       users: deps.users,
       sessions: deps.sessions,
       audit: deps.audit,
       hasher: deps.hasher,
       cookie,
       exportLearning: (userId) => courses.exportLearning(userId),
+      exportInternshipExtras: async (userId) => {
+        const e = deps.internshipExtras;
+        const [profile, saved, alert, drafts] = await Promise.all([
+          e.profiles.get(userId),
+          e.saves.listByUser(userId),
+          e.alerts.get(userId),
+          e.drafts.listByUser(userId),
+        ]);
+        return {
+          profile,
+          savedInternshipIds: saved.map((s) => s.postingId),
+          alert,
+          unsentDrafts: drafts.map((d) => ({
+            postingId: d.postingId,
+            statement: d.statement,
+            updatedAt: d.updatedAt,
+          })),
+        };
+      },
       exportSignInMethods: async (userId) =>
         (await oauth.list(userId)).identities.map((i) => ({
           provider: i.provider,

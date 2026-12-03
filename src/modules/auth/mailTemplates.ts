@@ -61,7 +61,102 @@ const INTERNSHIP_COPY: Record<string, { subject: string; body: string }> = {
   },
 };
 
+const SECURITY_COPY: Record<string, { subject: string; body: string }> = {
+  password_changed: {
+    subject: "Your password was changed",
+    body: "The password for your MDL account was changed, and you were signed out of your other devices.",
+  },
+  password_reset: {
+    subject: "Your password was reset",
+    body: "The password for your MDL account was reset using an emailed link, and all devices were signed out.",
+  },
+  password_added: {
+    subject: "A password was added to your account",
+    body: "A password was added to your MDL account, so you can now also sign in with your email and password.",
+  },
+  email_change_requested: {
+    subject: "Someone asked to change your account email",
+    body: "A request was made to change the email address of your MDL account. Nothing changes until the new address is confirmed.",
+  },
+  email_changed: {
+    subject: "Your account email was changed",
+    body: "The email address of your MDL account was changed. This address no longer receives messages for the account.",
+  },
+  mfa_enabled: {
+    subject: "Two-step verification was turned on",
+    body: "Two-step verification is now on for your MDL account.",
+  },
+  mfa_disabled: {
+    subject: "Two-step verification was turned off",
+    body: "Two-step verification was turned off for your MDL account.",
+  },
+  recovery_codes_renewed: {
+    subject: "New recovery codes were created",
+    body: "New recovery codes were created for your MDL account. The old codes no longer work.",
+  },
+  provider_linked: {
+    subject: "A sign-in method was connected",
+    body: "A sign-in account (such as Google or GitHub) was connected to your MDL account.",
+  },
+  provider_unlinked: {
+    subject: "A sign-in method was disconnected",
+    body: "A sign-in account (such as Google or GitHub) was disconnected from your MDL account.",
+  },
+  signed_out_everywhere: {
+    subject: "You were signed out of your devices",
+    body: "Your MDL account was signed out of other devices.",
+  },
+  account_paused: {
+    subject: "Your account was deactivated",
+    body: "Your MDL account was deactivated and your profile is hidden. Sign in again at any time to switch it back on.",
+  },
+  account_deleted: {
+    subject: "Your account is scheduled for deletion",
+    body: "Your MDL account was closed and will be permanently deleted after the grace period.",
+  },
+};
+
 export const templates = {
+  securityNotice: (name: string, kind: string, detail: string | undefined): Mail => {
+    const copy = SECURITY_COPY[kind] ?? SECURITY_COPY["password_changed"];
+    return build(
+      copy?.subject ?? "Security notice",
+      `Hello ${name}. ${copy?.body ?? ""}${detail === undefined ? "" : ` (${detail})`}`,
+      undefined,
+      "If this was not you, reset your password right away with the 'Forgot password' link on the sign-in page, and contact us.",
+    );
+  },
+  changeEmail: (link: string): Mail =>
+    build(
+      "Confirm your new email address",
+      "Confirm this address to use it for your Minds Digital Legacy account. The link works once and expires in 24 hours.",
+      link,
+      "If you did not ask for this, ignore this email: nothing will change.",
+    ),
+  internshipAlert: (name: string, title: string, link: string): Mail =>
+    build(
+      `New internship: ${title}`,
+      `Hello ${name}. A new internship matches your alert: ${title}. Open it to read the details and see whether you can apply.`,
+      link,
+      "You get this because you turned on internship alerts in My internships. You can turn them off there at any time.",
+    ),
+  internshipReminder: (
+    name: string,
+    title: string,
+    days: number,
+    kind: "saved" | "draft",
+    link: string,
+  ): Mail =>
+    build(
+      kind === "draft" ? `Finish your application: ${title}` : `Closing soon: ${title}`,
+      `Hello ${name}. ${
+        kind === "draft"
+          ? "You started an application that is not sent yet."
+          : "An internship you saved is about to close."
+      } ${title} closes ${days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${String(days)} days`}.`,
+      link,
+      "We send this once. You can manage saved internships and alerts in My internships.",
+    ),
   internshipUpdate: (name: string, title: string, kind: string, link: string): Mail => {
     const copy = INTERNSHIP_COPY[kind] ?? INTERNSHIP_COPY["received"];
     return build(
