@@ -9,6 +9,7 @@ import { createLogMailer } from "../modules/auth/mailer.js";
 import { createSecretBox } from "../modules/admin/totp.js";
 import { memoryGrowthDeps } from "./memory.growth.js";
 import { memoryInternshipDeps } from "./memory.internships.js";
+import { memoryDeliveryDeps } from "./memory.delivery.js";
 import { memoryOAuthIdentities } from "./memory.oauth.js";
 import { memoryFeedback, memoryPilotInvites } from "./memory.pilot.js";
 import { PROVIDER_IDS, PROVIDER_LABEL } from "../modules/oauth/oauth.types.js";
@@ -52,6 +53,10 @@ const env = loadEnv({
   ...(process.env["API_PUBLIC_URL"] === undefined
     ? {}
     : { API_PUBLIC_URL: process.env["API_PUBLIC_URL"] }),
+  // Optional: exercises the human check locally (Cloudflare publishes test keys for this).
+  ...(process.env["TURNSTILE_SECRET_KEY"] === undefined
+    ? {}
+    : { TURNSTILE_SECRET_KEY: process.env["TURNSTILE_SECRET_KEY"] }),
   // Browser tests act as many people from one address, far faster than any real visitor.
   RATE_LIMIT_AUTH_PER_15MIN: "1000",
   RATE_LIMIT_GENERAL_PER_MINUTE: "5000",
@@ -61,6 +66,7 @@ const logger = createLogger(env);
 const catalogueData = buildCatalogueData(loadAcademyContentSync(), new Date());
 const growth = memoryGrowthDeps(catalogueData);
 const internshipDeps = memoryInternshipDeps();
+const deliveryDeps = memoryDeliveryDeps();
 
 /**
  * Pretend providers so the social sign-in screens can be tried with no keys and no internet. The "provider"
@@ -173,6 +179,7 @@ const app = createApp({
   leadAdmin: growth.leads,
   referrals: growth.referrals,
   ...internshipDeps,
+  ...deliveryDeps,
   oauthProviders: devProviders,
   oauthIdentities: memoryOAuthIdentities(),
   avatars: memoryAvatars(),

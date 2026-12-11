@@ -63,6 +63,8 @@ const envSchema = z
     EMAIL_API_KEY: z.string().min(10).optional(),
     EMAIL_FROM: z.email().optional(),
     EMAIL_FROM_NAME: z.string().min(1).max(60).default("Minds Digital Legacy"),
+    /** Where replies to MDL's emails go, for example support@<domain>. Optional. */
+    EMAIL_REPLY_TO: z.email().optional(),
     /** Checks new passwords against the Have I Been Pwned range API (fails open if unreachable). */
     PASSWORD_BREACH_CHECK: z
       .enum(["true", "false"])
@@ -78,6 +80,14 @@ const envSchema = z
     INTERNSHIP_MAX_OPEN_APPLICATIONS: z.coerce.number().int().min(1).max(50).default(5),
     /** Minutes between housekeeping runs (close postings past their deadline, send reminders). 0 turns it off. */
     INTERNSHIP_AUTOMATION_INTERVAL_MINUTES: z.coerce.number().int().min(0).max(1440).default(60),
+    /** Days after handover before staff are reminded to check in with the client (Sprint 9, B6). */
+    PROJECT_REVIEW_REMINDER_DAYS: z.coerce.number().int().min(1).max(180).default(14),
+    /** Days the client's one-time satisfaction link stays valid. */
+    PROJECT_REVIEW_LINK_DAYS: z.coerce.number().int().min(1).max(90).default(14),
+    /** Minutes between project housekeeping runs (review reminders). 0 turns it off. */
+    PROJECT_AUTOMATION_INTERVAL_MINUTES: z.coerce.number().int().min(0).max(1440).default(60),
+    /** Largest proposal or agreement file, in megabytes (PDF or Word). */
+    PROJECT_DOCUMENT_MAX_MB: z.coerce.number().int().min(1).max(20).default(5),
     /** How many interns one supervisor may guide at once. Caps how many slots a posting may offer. */
     INTERNSHIP_MAX_PER_SUPERVISOR: z.coerce.number().int().min(1).max(10).default(3),
     /** Public address of THIS API (where providers send people back). Defaults to http://localhost:PORT for development. */
@@ -127,6 +137,11 @@ const envSchema = z
     VIDEO_UPLOAD_MAX_MB: z.coerce.number().int().min(10).max(5000).default(500),
     /** Per-client cap on browser CSP violation reports. */
     RATE_LIMIT_CSP_REPORTS_PER_MINUTE: z.coerce.number().int().min(1).max(600).default(30),
+    /**
+     * Cloudflare Turnstile secret. When set, sign-in, sign-up, password-reset requests and public forms need a
+     * token (ADR-0016). Set it only after the website has been built with VITE_TURNSTILE_SITE_KEY.
+     */
+    TURNSTILE_SECRET_KEY: z.string().min(20).max(200).optional(),
     /** Where security and error alerts are emailed (docs/17-operations.md). Without it they are only logged. */
     ALERT_EMAIL: z.email().optional(),
     /** Days between an account deletion request and permanent removal of its data. Confirm with counsel. */
