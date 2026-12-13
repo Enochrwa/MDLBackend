@@ -8,7 +8,7 @@ export const DEPARTMENT_LABELS: Record<Department, string> = {
   cyber_awareness: "Cybersecurity awareness and defensive IT",
   data_bi: "Data analysis and business intelligence",
   design: "UI/UX and graphic design",
-  marketing_content: "Digital marketing and content",
+  marketing_content: "Digital marketing and content creation",
   business_admin: "Business administration and customer relations",
   project_ops: "Project management and operations",
   research_education: "Research, innovation and digital education",
