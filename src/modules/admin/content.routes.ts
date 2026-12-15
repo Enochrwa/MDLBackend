@@ -309,6 +309,9 @@ export function createContentAdminRouter(deps: AdminDeps, guards: StaffGuards): 
       targetId: id,
       detail: `status: ${course.status} -> ${status}`,
     });
+    // Published, or no longer published: either way the public address changed.
+    if (status === "published" || course.status === "published")
+      deps.search.notify([`/courses/${(updated as Course).slug}`]);
     res.json(await courseView(updated as Course));
   });
 

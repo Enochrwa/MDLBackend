@@ -36,8 +36,12 @@ function postingBody(supervisorIds: string[], over: Record<string, unknown> = {}
 }
 
 /** One admin, one supervisor, one published posting, ready for applicants. */
-async function setup(over: Record<string, unknown> = {}, supervisorCount = 1) {
-  const t = harness();
+async function setup(
+  over: Record<string, unknown> = {},
+  supervisorCount = 1,
+  options: Parameters<typeof harness>[0] = {},
+) {
+  const t = harness(options);
   const admin = await t.staff("admin@example.rw");
   const supervisors: { email: string; id: string; cookie: string }[] = [];
   for (let i = 0; i < supervisorCount; i += 1) {
@@ -159,6 +163,43 @@ describe("public postings", () => {
     const draftSlug = json<{ posting: { slug: string } }>(draft).posting.slug;
     expect((await t.api.get(`/api/v1/internships/${draftSlug}`)).status).toBe(404);
     expect((await t.api.get("/api/v1/internships/nope-nope")).status).toBe(404);
+  });
+
+  it("keeps a closed posting readable, so an old link leads on to open ones", async () => {
+    const notified: string[] = [];
+    const { t, admin, supervisors, posting } = await setup({}, 1, {
+      searchNotifier: { notify: (paths) => notified.push(...paths) },
+    });
+    const other = await admin.post(
+      "/internships/postings",
+      postingBody([supervisors[0]?.id ?? ""], { title: "Another open role" }),
+    );
+    const open = json<{ posting: { id: string; slug: string } }>(other).posting;
+    await admin.post(`/internships/postings/${open.id}/publish`);
+    await admin.post(`/internships/postings/${posting.id}/close`);
+
+    const res = await t.api.get(`/api/v1/internships/${posting.slug}`);
+    expect(res.status).toBe(200);
+    const body = json<{ posting: { closed: boolean }; similar: { slug: string }[] }>(res);
+    expect(body.posting.closed).toBe(true);
+    expect(body.similar.map((s) => s.slug)).toEqual([open.slug]);
+    // Publishing and closing both changed a public address.
+    expect(notified).toEqual([
+      `/internships/${posting.slug}`,
+      `/internships/${open.slug}`,
+      `/internships/${posting.slug}`,
+    ]);
+  });
+
+  it("never shows a draft that was closed without being published", async () => {
+    const { t, admin, supervisors } = await setup();
+    const draft = await admin.post(
+      "/internships/postings",
+      postingBody([supervisors[0]?.id ?? ""], { title: "Abandoned role" }),
+    );
+    const made = json<{ posting: { id: string; slug: string } }>(draft).posting;
+    await admin.post(`/internships/postings/${made.id}/close`);
+    expect((await t.api.get(`/api/v1/internships/${made.slug}`)).status).toBe(404);
   });
 
   it("does not let a posting take a reserved route name as its slug", async () => {

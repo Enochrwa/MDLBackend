@@ -96,6 +96,7 @@ export function createCaseStudiesAdminRouter(deps: AdminDeps, guards: StaffGuard
         targetId: cs.id,
         detail: "published",
       });
+      deps.search.notify(["/portfolio", `/portfolio/${cs.slug}`]);
       res.json({ caseStudy: staffDto(cs) });
     },
   );
@@ -111,6 +112,7 @@ export function createCaseStudiesAdminRouter(deps: AdminDeps, guards: StaffGuard
         targetId: cs.id,
         detail: "unpublished",
       });
+      deps.search.notify(["/portfolio", `/portfolio/${cs.slug}`]);
       res.json({ caseStudy: staffDto(cs) });
     },
   );
@@ -126,6 +128,7 @@ export function createCaseStudiesAdminRouter(deps: AdminDeps, guards: StaffGuard
         targetId: cs.id,
         detail: "consent withdrawn, unpublished",
       });
+      deps.search.notify(["/portfolio", `/portfolio/${cs.slug}`]);
       res.json({ caseStudy: staffDto(cs) });
     },
   );

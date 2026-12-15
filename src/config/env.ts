@@ -70,6 +70,11 @@ const envSchema = z
       .enum(["true", "false"])
       .default("true")
       .transform((value) => value === "true"),
+    /** IndexNow key; the website needs the same value in VITE_INDEXNOW_KEY. Unset switches notifications off. */
+    INDEXNOW_KEY: z
+      .string()
+      .regex(/^[A-Za-z0-9-]{8,128}$/, "must be 8 to 128 letters, digits or dashes")
+      .optional(),
     /** Retention for contact and interest records. Confirm the final period with counsel. */
     /** Encrypts staff authenticator secrets at rest. Required in production; generate with `openssl rand -base64 32`. */
     TOTP_ENCRYPTION_KEY: z.string().min(32).optional(),

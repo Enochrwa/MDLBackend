@@ -10,6 +10,8 @@ import type { PartnerRepository } from "../partners/partners.types.js";
 import type { ProjectRepository } from "../projects/projects.types.js";
 import { computeImpact } from "./impact.rules.js";
 import type { ProjectFact } from "./impact.rules.js";
+import { publicImpact } from "./impact.public.js";
+import type { PublicImpact } from "./impact.public.js";
 import type {
   ImpactEntry,
   ImpactEntryRepository,
@@ -107,6 +109,15 @@ export function createImpactService(deps: ImpactDeps) {
 
   return {
     report,
+    /** The public subset. The number of client answers comes from the same records as the figures. */
+    async publicReport(): Promise<PublicImpact> {
+      const [full, projects] = await Promise.all([
+        report(),
+        collect((page, pageSize) => deps.projects.list({ page, pageSize })),
+      ]);
+      const answers = projects.items.filter((p) => p.review?.rating !== undefined).length;
+      return publicImpact(full, answers);
+    },
     listEntries: (q: { page: number; pageSize: number }) => deps.entries.list(q),
 
     async addEntry(

@@ -84,6 +84,9 @@ import type {
   PlacementRepository,
   PostingRepository,
 } from "./modules/internships/internships.repository.js";
+import { createIndexNow } from "./modules/seo/indexNow.js";
+import type { SearchNotifier } from "./modules/seo/indexNow.js";
+import { createImpactRouter } from "./modules/impact/impact.public.routes.js";
 import { createFeedbackRouter } from "./modules/feedback/feedback.routes.js";
 import { createFeedbackService } from "./modules/feedback/feedback.service.js";
 import type { FeedbackRepository } from "./modules/feedback/feedback.types.js";
@@ -140,6 +143,8 @@ export interface AppDeps {
   objectStore?: ObjectStore | undefined;
   /** Reads details of pasted YouTube links. Defaults to the live resolver. */
   youtube?: YoutubeResolver | undefined;
+  /** Overrides the IndexNow client built from INDEXNOW_KEY (tests). */
+  searchNotifier?: SearchNotifier | undefined;
   /** Counters shared between instances. In memory when absent. */
   rateStore?: RateStore;
   /** Overrides the Turnstile check built from TURNSTILE_SECRET_KEY (tests). */
@@ -186,6 +191,14 @@ export function createApp(deps: AppDeps): Express {
   if (humanCheck === undefined && env.NODE_ENV === "production") {
     logger.warn("TURNSTILE_SECRET_KEY is not set: public forms have no human check");
   }
+
+  const search =
+    deps.searchNotifier ??
+    createIndexNow({
+      key: env.INDEXNOW_KEY,
+      webBaseUrl: env.WEB_BASE_URL,
+      onProblem: (problem) => logger.warn({ problem }, "Search engines were not told of a change"),
+    });
 
   app.disable("x-powered-by");
   app.set("trust proxy", env.TRUST_PROXY);
@@ -563,6 +576,7 @@ export function createApp(deps: AppDeps): Express {
       referrals: deps.referrals,
       referralService,
       internships,
+      search,
       access,
       entitlements: deps.entitlements,
       unlockCodes: deps.unlockCodes,
@@ -600,6 +614,7 @@ export function createApp(deps: AppDeps): Express {
       now,
     }),
   );
+  app.use("/api/v1/impact", createImpactRouter(impactService, now));
   app.use("/api/v1/case-studies", createCaseStudiesRouter(caseStudyService));
   app.use("/api/v1/partners", createPartnersRouter(partnerService));
   app.use(

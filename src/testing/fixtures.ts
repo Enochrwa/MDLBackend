@@ -6,6 +6,7 @@ import type { LeadRepository } from "../modules/leads/leads.repository.js";
 import { noBreachCheck } from "../core/security/breach.js";
 import type { HumanCheck } from "../core/security/turnstile.js";
 import type { RateStore } from "../core/security/rateStore.js";
+import type { SearchNotifier } from "../modules/seo/indexNow.js";
 import type { BreachChecker } from "../core/security/breach.js";
 import { createPasswordHasher } from "../core/security/password.js";
 import type { ObjectStore } from "../core/storage/objectStore.js";
@@ -47,6 +48,7 @@ const offlineYoutube: YoutubeResolver = {
 export const ALLOWED_ORIGIN = "https://app.example.rw";
 
 interface Options {
+  searchNotifier?: SearchNotifier;
   /** Sign-in providers switched on for the test. Empty by default. */
   oauthProviders?: Map<ProviderId, ProviderAdapter>;
   env?: Record<string, string>;
@@ -99,6 +101,7 @@ export function buildTestApp(options: Options = {}) {
   const certificates = memoryCertificates();
   const instructorAgreements = memoryAgreements();
   const app = createApp({
+    searchNotifier: options.searchNotifier,
     humanCheck: options.humanCheck,
     env,
     logger: createLogger(env),

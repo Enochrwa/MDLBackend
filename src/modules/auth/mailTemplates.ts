@@ -146,7 +146,7 @@ export const templates = {
       `New internship: ${title}`,
       `Hello ${name}. A new internship matches your alert: ${title}. Open it to read the details and see whether you can apply.`,
       link,
-      "You get this because you turned on internship alerts in My internships. You can turn them off there at any time.",
+      "You get this because you turned on internship alerts in My internships. You can turn them off there at any time. Know someone this would suit? Forward this email to them.",
     ),
   internshipReminder: (
     name: string,

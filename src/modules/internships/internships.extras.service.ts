@@ -55,6 +55,8 @@ export interface ExtrasDeps {
   audit: AuditLog;
   mailer: Mailer;
   /** Same limit the apply endpoint enforces, so the "can I apply?" answer never disagrees with it. */
+  /** Called when the hourly job closes a posting past its deadline. */
+  onClosed?: (posting: Posting) => void;
   maxOpenApplications: number;
   now?: () => Date;
 }
@@ -196,7 +198,15 @@ export function createExtrasService(deps: ExtrasDeps) {
     },
 
     async detail(slug: string, viewer: User | null) {
-      const posting = await mustOpenSlug(slug);
+      // A posting that was public and has closed stays readable, so an old link leads on to open ones (L5).
+      // A draft, or one closed without ever being published, was never public and stays hidden.
+      const posting = await postings.findBySlug(slug);
+      if (
+        posting === null ||
+        posting.status === "draft" ||
+        (posting.status === "closed" && posting.publishedAt === undefined)
+      )
+        throw notFound();
       const open = await listedPostings();
       const all = await candidatesFor(open, viewer);
       const saved = await savedSet(viewer);
@@ -214,6 +224,7 @@ export function createExtrasService(deps: ExtrasDeps) {
         viewer === null ? null : await applications.findByPostingAndUser(posting.id, viewer.id);
       return {
         ...view(self, saved),
+        closed: posting.status === "closed",
         similar,
         applied: mine === null ? null : { id: mine.id, status: mine.status },
       };
@@ -454,6 +465,7 @@ export function createExtrasService(deps: ExtrasDeps) {
       for (const p of published) {
         if (p.closesAt !== undefined && p.closesAt.getTime() <= at.getTime()) {
           await postings.update(p.id, { status: "closed" }, at);
+          deps.onClosed?.(p);
           closed += 1;
         }
       }

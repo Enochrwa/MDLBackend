@@ -120,6 +120,7 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         idParam.parse(req.params["id"]),
         actor.ctx,
       );
+      deps.search.notify([`/internships/${posting.slug}`]);
       res.json({ posting: adminPostingDto(posting, await namesOf(posting.supervisorIds)) });
     },
   );
@@ -134,6 +135,7 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         idParam.parse(req.params["id"]),
         actor.ctx,
       );
+      deps.search.notify([`/internships/${posting.slug}`]);
       res.json({ posting: adminPostingDto(posting, await namesOf(posting.supervisorIds)) });
     },
   );

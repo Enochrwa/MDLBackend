@@ -191,7 +191,7 @@ export function createInternshipsRouter({
     const found = await extras.detail(slugParam.parse(req.params["slug"]), await viewer(req, res));
     personal(res);
     res.json({
-      posting: postingViewDto(found),
+      posting: { ...postingViewDto(found), closed: found.closed },
       similar: found.similar.map(postingViewDto),
       applied: found.applied,
     });

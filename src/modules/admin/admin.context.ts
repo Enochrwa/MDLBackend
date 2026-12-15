@@ -1,3 +1,4 @@
+import type { SearchNotifier } from "../seo/indexNow.js";
 import type { RequestHandler, Request, Response } from "express";
 import { AppError, getRequestId } from "../../core/errors.js";
 import type { SessionCookieConfig } from "../../core/http/cookies.js";
@@ -72,6 +73,8 @@ export interface AdminDeps {
   /** Client delivery (Sprint 9): projects, case studies and group training. */
   projects: ProjectService;
   caseStudies: CaseStudyService;
+  /** Tells search engines which public addresses changed (docs/25, L4). */
+  search: SearchNotifier;
   organisations: OrganisationService;
   /** Sprint 10: partner records and the impact dashboard. */
   partners: PartnerService;

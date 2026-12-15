@@ -367,6 +367,7 @@ export function createMediaAdminRouter(deps: AdminDeps, guards: StaffGuards): Ro
     if (q.publish) {
       for (const id of lessonIds) await repo.setLessonStatus(id, "published", deps.now());
       await repo.setCourseStatus(course.id, "published", deps.now());
+      deps.search.notify([`/courses/${course.slug}`]);
     }
     await actor.record("admin.course.create", {
       targetType: "course",
@@ -443,6 +444,7 @@ export function createMediaAdminRouter(deps: AdminDeps, guards: StaffGuards): Ro
     let courseLive = course.status === "published";
     if (courseProblems.length === 0 && !courseLive) {
       await repo.setCourseStatus(id, "published", deps.now());
+      deps.search.notify([`/courses/${course.slug}`]);
       courseLive = true;
     }
     await actor.record("admin.course.update", {

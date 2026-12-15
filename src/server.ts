@@ -33,6 +33,7 @@ import { createMongoAuditLog } from "./modules/audit/audit.js";
 import { createMongoAuthTokenRepository } from "./modules/auth/authTokens.mongo.js";
 import { createHibpChecker, noBreachCheck } from "./core/security/breach.js";
 import { createHttpMailer } from "./modules/auth/mailer.http.js";
+import { createIndexNow } from "./modules/seo/indexNow.js";
 import { createLogMailer } from "./modules/auth/mailer.js";
 import { createMongoSessionRepository } from "./modules/sessions/sessions.mongo.js";
 import { createMongoUserRepository } from "./modules/users/users.mongo.js";
@@ -111,6 +112,12 @@ async function main(): Promise<void> {
           logger,
         );
 
+  const search = createIndexNow({
+    key: env.INDEXNOW_KEY,
+    webBaseUrl: env.WEB_BASE_URL,
+    onProblem: (problem) => logger.warn({ problem }, "Search engines were not told of a change"),
+  });
+
   // Housekeeping for internships: close postings past their deadline, remind people once about closing ones.
   const housekeeping = createExtrasService({
     postings: createMongoPostingRepository(),
@@ -121,6 +128,7 @@ async function main(): Promise<void> {
     audit,
     mailer,
     maxOpenApplications: env.INTERNSHIP_MAX_OPEN_APPLICATIONS,
+    onClosed: (posting) => search.notify([`/internships/${posting.slug}`]),
   });
   const housekeepingTimer =
     env.MONGODB_URI !== undefined && env.INTERNSHIP_AUTOMATION_INTERVAL_MINUTES > 0

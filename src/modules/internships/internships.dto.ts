@@ -45,6 +45,8 @@ export function publicPostingDto(p: Posting) {
     })),
     opensAt: iso(p.opensAt),
     closesAt: iso(p.closesAt),
+    /** When it went public: structured data needs it, and it is not personal. */
+    publishedAt: iso(p.publishedAt),
     /** The programme promise, shown next to every posting. */
     notice:
       "Applying does not guarantee a place. We accept interns only when there is a suitable project and a supervisor.",
@@ -59,7 +61,6 @@ export function adminPostingDto(p: Posting, supervisorNames: Record<string, stri
     supervisors: p.supervisorIds.map((id) => ({ id, name: supervisorNames[id] ?? "Unknown" })),
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
-    publishedAt: iso(p.publishedAt),
   };
 }
 
