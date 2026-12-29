@@ -1,3 +1,5 @@
+import { createApplicantThreadRouter } from "./internships.thread.js";
+import type { ThreadService } from "./internships.thread.js";
 import type { Request, RequestHandler, Response } from "express";
 import { Router } from "express";
 import { AppError, getRequestId } from "../../core/errors.js";
@@ -34,6 +36,7 @@ interface Deps {
   internships: InternshipService;
   /** Search, saved internships, profile, drafts and alerts. */
   extras: ExtrasService;
+  thread: ThreadService;
   /** Tight: applying writes data and sends an email. */
   applyLimiter: RequestHandler;
   writeLimiter: RequestHandler;
@@ -48,11 +51,22 @@ export function createInternshipsRouter({
   cookie,
   internships,
   extras,
+  thread,
   applyLimiter,
   writeLimiter,
 }: Deps): Router {
   const router = Router();
   const required = requireAuth(auth, cookie);
+  router.use(
+    createApplicantThreadRouter({
+      thread,
+      required,
+      writeLimiter,
+      own: async (req, res) =>
+        (await internships.myApplication(authLocals(res).user.id, idParam.parse(req.params["id"])))
+          .application,
+    }),
+  );
 
   // -------------------------------------------------------------- public
   /** The signed-in person if there is one, without failing the request: public pages personalise when they can. */
@@ -217,6 +231,10 @@ export function createInternshipsRouter({
   });
 
   // ---- drafts: saved while the person types, deleted when they apply
+  router.get("/internships/drafts/me", required, async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ items: await extras.myDrafts(authLocals(res).user) });
+  });
   router.get("/internships/:slug/draft", required, async (req, res) => {
     const draft = await extras.getDraft(authLocals(res).user, slugParam.parse(req.params["slug"]));
     res.setHeader("Cache-Control", "no-store");

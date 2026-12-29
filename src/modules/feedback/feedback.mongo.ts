@@ -1,3 +1,4 @@
+import { escapeRegex } from "../../core/page.js";
 import { Types, trusted } from "mongoose";
 import { FeedbackModel } from "./feedback.model.js";
 import { FEEDBACK_CATEGORIES, FEEDBACK_STATUSES } from "./feedback.types.js";
@@ -58,10 +59,15 @@ export function createMongoFeedbackRepository(): FeedbackRepository {
       const d = await FeedbackModel.findById(feedbackId).lean();
       return d === null ? null : toFeedback(d);
     },
-    async list({ page, pageSize, status, category }) {
+    async list({ page, pageSize, status, category, q, userIds }) {
       const filter: Record<string, unknown> = {};
       if (status !== undefined) filter["status"] = status;
       if (category !== undefined) filter["category"] = category;
+      if (q !== undefined)
+        filter["$or"] = [
+          { userId: trusted({ $in: (userIds ?? []).filter(oid) }) },
+          ...(q.startsWith("/") ? [{ path: trusted({ $regex: `^${escapeRegex(q)}` }) }] : []),
+        ];
       const [docs, total] = await Promise.all([
         FeedbackModel.find(filter)
           .sort({ createdAt: -1 })

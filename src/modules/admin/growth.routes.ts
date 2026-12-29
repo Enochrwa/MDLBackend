@@ -8,6 +8,8 @@ import { LEAD_PRIORITIES, LEAD_STATUSES } from "../leads/leads.model.js";
 import { LEAD_KINDS } from "../leads/leads.schema.js";
 import { REFERRAL_STATUSES, REJECT_REASONS } from "../referrals/referrals.types.js";
 import { actorOf } from "./admin.context.js";
+import { authLocals } from "../auth/auth.middleware.js";
+import { matchPeople, searchQuery } from "./search.js";
 import type { AdminDeps, StaffGuards } from "./admin.context.js";
 import { adminUserDto, isoDate, objectIdLike, pageQuery } from "./admin.shared.js";
 
@@ -22,6 +24,7 @@ const leadQuery = z.strictObject({
   from: isoDate.optional(),
   to: isoDate.optional(),
   overdue: z.enum(["true", "false"]).optional(),
+  waiting: z.enum(["true", "false"]).optional(),
   sort: z.enum(["newest", "oldest", "followUp"]).optional(),
 });
 const leadPatch = z.strictObject({
@@ -43,7 +46,12 @@ export function createGrowthAdminRouter(deps: AdminDeps, guards: StaffGuards): R
   // ============ Leads (CRM pipeline) ============
   router.get("/leads", ...guards.with("leads:read"), async (req, res) => {
     const q = leadQuery.parse(req.query);
-    const page = await deps.leads.list({ ...q, overdue: q.overdue === "true", now: deps.now() });
+    const page = await deps.leads.list({
+      ...q,
+      overdue: q.overdue === "true",
+      waiting: q.waiting === "true",
+      now: deps.now(),
+    });
     res.json({
       ...page,
       items: page.items.map(({ notes, ...lead }) => ({ ...lead, noteCount: notes.length })),
@@ -321,9 +329,18 @@ export function createGrowthAdminRouter(deps: AdminDeps, guards: StaffGuards): R
     userId: objectIdLike.optional(),
     status: z.enum(["active", "completed", "withdrawn"]).optional(),
     accessState: z.enum(["locked", "unlocked"]).optional(),
+    q: searchQuery,
   });
   router.get("/enrolments", ...guards.with("enrolments:read"), async (req, res) => {
-    const page = await deps.enrolments.list(enrolQuery.parse(req.query));
+    const { q, ...query } = enrolQuery.parse(req.query);
+    const match =
+      q === undefined
+        ? undefined
+        : {
+            userIds: await matchPeople(deps.users, q, authLocals(res).user),
+            courseIds: await deps.catalogueAdmin.courseIdsByTitlePrefix(q),
+          };
+    const page = await deps.enrolments.list({ ...query, match });
     const [courses, people] = await Promise.all([
       deps.catalogue.findCoursesByIds([...new Set(page.items.map((e) => e.courseId))]),
       Promise.all(

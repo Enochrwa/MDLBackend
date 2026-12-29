@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { paginate } from "../core/page.js";
+import { grantKey } from "../modules/assessments/assessments.repository.js";
 import type {
   QuizAttemptRepository,
   SubmissionRepository,
@@ -8,6 +9,7 @@ import { AttemptConflictError } from "../modules/assessments/assessments.types.j
 import type {
   AssignmentSubmission,
   QuizAttempt,
+  QuizGrant,
 } from "../modules/assessments/assessments.types.js";
 import type {
   Certificate,
@@ -22,8 +24,57 @@ import type {
 export function memoryQuizAttempts(): QuizAttemptRepository & { all: QuizAttempt[] } {
   const all: QuizAttempt[] = [];
   const byAttempt = (a: QuizAttempt, b: QuizAttempt): number => a.attemptNumber - b.attemptNumber;
+  const grants: QuizGrant[] = [];
   return {
     all,
+    listGrants: (u, l) => Promise.resolve(grants.filter((g) => g.userId === u && g.lessonId === l)),
+    listGrantsForUser: (u) => Promise.resolve(grants.filter((g) => g.userId === u)),
+    addGrant(input) {
+      const taken = grants.some(
+        (g) =>
+          g.userId === input.userId &&
+          g.lessonId === input.lessonId &&
+          g.grantNumber === input.grantNumber,
+      );
+      if (taken) return Promise.resolve(null);
+      const grant = { ...input, id: randomUUID() };
+      grants.push(grant);
+      return Promise.resolve(grant);
+    },
+    countGrants({ courseIds }) {
+      const counts = new Map<string, number>();
+      for (const g of grants) {
+        if (courseIds !== undefined && !courseIds.includes(g.courseId)) continue;
+        const key = grantKey(g.userId, g.lessonId);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return Promise.resolve(counts);
+    },
+    listFailed({ courseIds }) {
+      const groups = new Map<string, QuizAttempt[]>();
+      for (const a of all) {
+        if (courseIds !== undefined && !courseIds.includes(a.courseId)) continue;
+        const key = `${a.userId}|${a.lessonId}`;
+        groups.set(key, [...(groups.get(key) ?? []), a]);
+      }
+      const rows = [...groups.values()]
+        .filter((g) => !g.some((a) => a.passed))
+        .map((g) => ({
+          userId: g[0]!.userId,
+          courseId: g[0]!.courseId,
+          lessonId: g[0]!.lessonId,
+          used: g.length,
+          bestScorePercent: Math.max(...g.map((a) => a.scorePercent)),
+          lastAt: new Date(Math.max(...g.map((a) => a.submittedAt.getTime()))),
+        }))
+        .sort(
+          (x, y) =>
+            y.lastAt.getTime() - x.lastAt.getTime() ||
+            x.userId.localeCompare(y.userId) ||
+            x.lessonId.localeCompare(y.lessonId),
+        );
+      return Promise.resolve(rows);
+    },
     listForLesson: (u, l) =>
       Promise.resolve(all.filter((a) => a.userId === u && a.lessonId === l).sort(byAttempt)),
     listForCourse: (u, c) =>
@@ -54,6 +105,7 @@ export function memoryQuizAttempts(): QuizAttemptRepository & { all: QuizAttempt
       const keep = all.filter((a) => a.userId !== u);
       const removed = all.length - keep.length;
       all.splice(0, all.length, ...keep);
+      grants.splice(0, grants.length, ...grants.filter((g) => g.userId !== u));
       return Promise.resolve(removed);
     },
   };
@@ -105,11 +157,12 @@ export function memorySubmissions(): SubmissionRepository & { all: AssignmentSub
       Object.assign(s, { status, feedback, reviewedBy: by, reviewedAt: at, updatedAt: at });
       return Promise.resolve(s);
     },
-    listQueue({ courseIds, status, page, pageSize }) {
+    listQueue({ courseIds, userIds, status, page, pageSize }) {
       const rows = all
         .filter(
           (s) =>
             (courseIds === undefined || courseIds.includes(s.courseId)) &&
+            (userIds === undefined || userIds.includes(s.userId)) &&
             (status === undefined || s.status === status),
         )
         .sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime());
@@ -198,12 +251,17 @@ export function memoryCertificates(): CertificateRepository & { all: Certificate
       Object.assign(c, { revokedAt: at, revokedBy: by, revokeReason: reason });
       return Promise.resolve(c);
     },
-    list({ status, page, pageSize }) {
+    list({ status, q, userIds, page, pageSize }) {
+      const needle = q?.toLowerCase();
       const rows = all
         .filter(
           (c) =>
-            status === undefined ||
-            (status === "valid" ? c.revokedAt === undefined : c.revokedAt !== undefined),
+            (status === undefined ||
+              (status === "valid" ? c.revokedAt === undefined : c.revokedAt !== undefined)) &&
+            (needle === undefined ||
+              c.learnerName.toLowerCase().startsWith(needle) ||
+              c.courseTitle.toLowerCase().startsWith(needle) ||
+              (userIds ?? []).includes(c.userId)),
         )
         .sort((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime());
       return Promise.resolve(paginate(rows, { page, pageSize }));

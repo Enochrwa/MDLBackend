@@ -12,6 +12,7 @@ import type {
 } from "../modules/courses/courses.types.js";
 import type { CatalogueData } from "./memory.js";
 import type { LeadAdminRepository, LeadListQuery } from "../modules/leads/leads.admin.js";
+import { replyCutoff } from "../modules/leads/leads.times.js";
 import type { Lead, LeadStatus } from "../modules/leads/leads.model.js";
 import type { LeadRepository } from "../modules/leads/leads.repository.js";
 import type {
@@ -280,7 +281,11 @@ export function memoryLeads(): LeadRepository & LeadAdminRepository & { rows: Le
   const matches = (l: Lead, q: Omit<LeadListQuery, "page" | "pageSize">): boolean => {
     const needle = q.q?.trim().toLowerCase();
     return (
-      (!q.kind || l.kind === q.kind) &&
+      (!q.kind ||
+        l.kind === q.kind ||
+        (q.kind === "career_application" &&
+          l.kind === "contact" &&
+          l.message?.startsWith("Career interest:") === true)) &&
       (!q.status || l.status === q.status) &&
       (!q.priority || l.priority === q.priority) &&
       (!q.tag || l.tags.includes(q.tag)) &&
@@ -294,6 +299,7 @@ export function memoryLeads(): LeadRepository & LeadAdminRepository & { rows: Le
         (l.followUpAt !== undefined &&
           l.followUpAt <= (q.now ?? new Date()) &&
           ["new", "contacted", "qualified"].includes(l.status))) &&
+      (!q.waiting || (l.status === "new" && l.createdAt <= replyCutoff(q.now ?? new Date()))) &&
       (!needle ||
         l.email.startsWith(needle) ||
         l.fullName.toLowerCase().includes(needle) ||
@@ -333,6 +339,17 @@ export function memoryLeads(): LeadRepository & LeadAdminRepository & { rows: Le
         ),
       ),
     findById: (id) => Promise.resolve(rows.find((l) => l.id === id) ?? null),
+    waitingCount: (now) =>
+      Promise.resolve(
+        rows.filter((l) => l.status === "new" && l.createdAt <= replyCutoff(now)).length,
+      ),
+    countNewByKind(from, to) {
+      const out: Record<string, number> = {};
+      for (const l of rows)
+        if (l.status !== "spam" && l.createdAt >= from && l.createdAt < to)
+          out[l.kind] = (out[l.kind] ?? 0) + 1;
+      return Promise.resolve(out);
+    },
     update(id, patch, at) {
       const l = rows.find((x) => x.id === id);
       if (!l) return Promise.resolve(null);
@@ -616,6 +633,12 @@ export function memoryCatalogueAdmin(
       });
       touch(courseId, at);
       return Promise.resolve(true);
+    },
+    courseIdsByTitlePrefix(prefix) {
+      const needle = prefix.toLowerCase();
+      return Promise.resolve(
+        data.courses.filter((c) => c.title.toLowerCase().startsWith(needle)).map((c) => c.id),
+      );
     },
     countCourses() {
       const out: Record<CourseStatus, number> = { draft: 0, published: 0, archived: 0 };

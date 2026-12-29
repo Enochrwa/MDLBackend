@@ -12,6 +12,7 @@ import type { Application, InterviewDetails, Placement, Posting } from "./intern
 const iso = (d: Date | undefined): string | undefined => d?.toISOString();
 
 /** What anyone on the internet may see. No supervisors, no creator, no internal ids beyond the posting's own. */
+import { scoringView } from "./internships.selection.js";
 export function publicPostingDto(p: Posting) {
   return {
     id: p.id,
@@ -57,6 +58,7 @@ export function adminPostingDto(p: Posting, supervisorNames: Record<string, stri
   return {
     ...publicPostingDto(p),
     status: p.status,
+    criteria: p.criteria ?? [],
     supervisorIds: p.supervisorIds,
     supervisors: p.supervisorIds.map((id) => ({ id, name: supervisorNames[id] ?? "Unknown" })),
     createdAt: p.createdAt.toISOString(),
@@ -153,9 +155,14 @@ export function adminApplicationDto(
   a: Application,
   applicant: User | null,
   posting: Posting | null,
+  viewer: { id: string; canReview: boolean },
 ) {
+  const scoring = scoringView(a, posting?.criteria ?? [], viewer);
   return {
     id: a.id,
+    reviewerIds: a.reviewerIds ?? [],
+    tags: a.tags ?? [],
+    scoring,
     postingId: a.postingId,
     postingTitle: posting?.title,
     applicant:
@@ -185,6 +192,7 @@ export function adminApplicationDto(
     answers: labelledAnswers(a, posting),
     profile: a.profile,
     matchPercent: a.matchPercent,
+    awaitingReply: a.awaitingReply === true,
     interview: interviewDto(a.interview),
     notes: a.notes.map((n) => ({ at: n.at.toISOString(), by: n.by, text: n.text, score: n.score })),
     averageScore:

@@ -54,6 +54,8 @@ export const userSchema = new Schema(
       email: { type: Boolean, default: true },
       inApp: { type: Boolean, default: true },
       push: { type: Boolean, default: false },
+      leadDigest: { type: Boolean },
+      reviewDigest: { type: Boolean },
     },
     avatar: {
       contentType: { type: String, enum: ["image/png", "image/jpeg", "image/webp"] },
@@ -97,6 +99,8 @@ userSchema.index(
 userSchema.index({ "pendingEmail.tokenHash": 1 }, { sparse: true });
 userSchema.index({ deletedAt: 1 }, { sparse: true });
 userSchema.index({ roles: 1 });
+// Staff search by the start of a name (Sprint 19, S3).
+userSchema.index({ displayName: 1 });
 userSchema.index({ createdAt: -1 });
 
 export const UserModel = model("User", userSchema);

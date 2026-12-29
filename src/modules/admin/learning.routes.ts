@@ -9,6 +9,7 @@ import { actorOf } from "./admin.context.js";
 import type { AdminDeps, StaffGuards } from "./admin.context.js";
 import { createCourseAccess } from "./course.access.js";
 import { objectIdLike, pageQuery } from "./admin.shared.js";
+import { matchPeople, searchQuery } from "./search.js";
 
 /** Staff side of Sprint 8: assignment review, instructor agreements and certificates. */
 export function createLearningAdminRouter(deps: AdminDeps, guards: StaffGuards): Router {
@@ -19,18 +20,20 @@ export function createLearningAdminRouter(deps: AdminDeps, guards: StaffGuards):
   const queueQuery = z.strictObject({
     ...pageQuery,
     status: z.enum(SUBMISSION_STATUSES).optional(),
+    q: searchQuery,
   });
   const scopeFor = async (userId: string, all: boolean): Promise<string[] | undefined> =>
     all ? undefined : deps.catalogueAdmin.courseIdsByOwner(userId);
 
   router.get("/assignments", ...guards.with("assignments:review"), async (req, res) => {
-    const q = queueQuery.parse(req.query);
+    const { q: search, ...q } = queueQuery.parse(req.query);
     const { user } = authLocals(res);
     const courseIds = await scopeFor(user.id, access.managesAll(user));
     res.json(
       await deps.assessments.reviewQueue({
         ...q,
         ...(courseIds === undefined ? {} : { courseIds }),
+        ...(search === undefined ? {} : { userIds: await matchPeople(deps.users, search, user) }),
       }),
     );
   });
@@ -48,6 +51,63 @@ export function createLearningAdminRouter(deps: AdminDeps, guards: StaffGuards):
       ctx: actor.ctx,
     });
     res.status(204).end();
+  });
+
+  // ---- Learners with no quiz attempts left (Sprint 17). Same scope as assignment review. ----
+  router.get("/quiz-lockouts", ...guards.with("assignments:review"), async (req, res) => {
+    const page = z.strictObject(pageQuery).parse(req.query);
+    const { user } = authLocals(res);
+    const scope = await scopeFor(user.id, access.managesAll(user));
+    res.json(await deps.assessments.lockouts(scope, page));
+  });
+
+  router.post("/quiz-grants", ...guards.with("assignments:review"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const body = z
+      .strictObject({
+        userId: objectIdLike,
+        // Seeded lesson ids are longer than an ObjectId in the in-memory store.
+        lessonId: z.string().trim().min(1).max(80),
+        reason: z.string().trim().min(3).max(300),
+      })
+      .parse(req.body);
+    const scope = await scopeFor(actor.user.id, access.managesAll(actor.user));
+    const { opensAt } = await deps.assessments.grantAttempt({
+      ...body,
+      staffId: actor.user.id,
+      scope,
+      ctx: actor.ctx,
+    });
+    res.status(201).json({ opensAt: opensAt.toISOString() });
+  });
+
+  // ---- "Was this lesson helpful?" (Sprint 23). Instructors reach only their own courses; no names. ----
+  router.get("/courses/:id/lesson-feedback", ...guards.with("courses:read"), async (req, res) => {
+    const { user } = authLocals(res);
+    const course = await access.course(user, objectIdLike.parse(req.params["id"]));
+    const [tallies, notes, lessons] = await Promise.all([
+      deps.lessonFeedback.tallies(course.id),
+      deps.lessonFeedback.recentNotes(course.id, 100),
+      deps.catalogue.listPublishedLessons(course.id),
+    ]);
+    res.json({
+      lessons: lessons.flatMap((l) => {
+        const t = tallies.find((x) => x.lessonId === l.id);
+        if (t === undefined) return [];
+        return [
+          {
+            lessonId: l.id,
+            title: l.title,
+            yes: t.yes,
+            no: t.no,
+            stuck: t.stuck,
+            notes: notes
+              .filter((n) => n.lessonId === l.id)
+              .map((n) => ({ answer: n.answer, note: n.note, at: n.updatedAt.toISOString() })),
+          },
+        ];
+      }),
+    });
   });
 
   // ---- Instructor agreements (L6) ----
@@ -122,9 +182,15 @@ export function createLearningAdminRouter(deps: AdminDeps, guards: StaffGuards):
   // ---- Certificates (L4) ----
   router.get("/certificates", ...guards.with("certificates:read"), async (req, res) => {
     const q = z
-      .strictObject({ ...pageQuery, status: z.enum(["valid", "revoked"]).optional() })
+      .strictObject({
+        ...pageQuery,
+        status: z.enum(["valid", "revoked"]).optional(),
+        q: searchQuery,
+      })
       .parse(req.query);
-    res.json(await deps.certificates.list(q));
+    const userIds =
+      q.q === undefined ? undefined : await matchPeople(deps.users, q.q, authLocals(res).user);
+    res.json(await deps.certificates.list({ ...q, userIds }));
   });
 
   router.post(

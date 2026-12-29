@@ -30,6 +30,9 @@ export interface Feedback {
 export interface FeedbackListQuery extends PageRequest {
   status?: FeedbackStatus | undefined;
   category?: FeedbackCategory | undefined;
+  /** A search: a page path starting with `q` (when it starts with "/"), or a sender in `userIds`. */
+  q?: string | undefined;
+  userIds?: string[] | undefined;
 }
 
 export interface FeedbackSummary {

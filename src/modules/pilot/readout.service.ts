@@ -4,6 +4,8 @@ import type { FeedbackRepository } from "../feedback/feedback.types.js";
 import type { ReferralRepository } from "../referrals/referrals.repository.js";
 import type { SettingsRepository } from "../settings/settings.js";
 import type { UserRepository } from "../users/users.repository.js";
+import { weakestLessons } from "../lessonFeedback/lessonFeedback.rules.js";
+import type { LessonFeedbackRepository } from "../lessonFeedback/lessonFeedback.types.js";
 import { buildReadout } from "./readout.js";
 import type { Readout } from "./readout.js";
 
@@ -12,10 +14,19 @@ export interface ReadoutDeps {
   referrals: ReferralRepository;
   enrolments: EnrolmentRepository;
   progress: ProgressRepository;
+  lessonFeedback: LessonFeedbackRepository;
   catalogueAdmin: CatalogueAdminRepository;
   settings: SettingsRepository;
   feedback: FeedbackRepository;
   now: () => Date;
+}
+
+export interface WeakLesson {
+  course: string;
+  lesson: string;
+  yes: number;
+  no: number;
+  stuck: number;
 }
 
 /** More events than this in one period means the pilot has become a launch; use a proper analytics store. */
@@ -23,7 +34,9 @@ export const MAX_EVENTS = 50_000;
 const DAY = 24 * 60 * 60 * 1000;
 
 /** Gathers the numbers from the repositories and hands them to the pure readout. */
-export function createReadoutService(deps: ReadoutDeps): (days: number) => Promise<Readout> {
+export function createReadoutService(
+  deps: ReadoutDeps,
+): (days: number) => Promise<Readout & { weakLessons: WeakLesson[] }> {
   return async (days) => {
     const now = deps.now();
     const since = new Date(now.getTime() - days * DAY);
@@ -38,7 +51,23 @@ export function createReadoutService(deps: ReadoutDeps): (days: number) => Promi
         deps.catalogueAdmin.listCourses({ page: 1, pageSize: 100 }),
         deps.feedback.summary(since),
       ]);
-    return buildReadout({
+    const weakest = weakestLessons(await deps.lessonFeedback.tallies());
+    const weakLessons = await Promise.all(
+      weakest.map(async (t) => {
+        const [course, lesson] = await Promise.all([
+          deps.catalogueAdmin.findCourseById(t.courseId),
+          deps.catalogueAdmin.findLessonById(t.lessonId),
+        ]);
+        return {
+          course: course?.title ?? "Removed course",
+          lesson: lesson?.title ?? "Removed lesson",
+          yes: t.yes,
+          no: t.no,
+          stuck: t.stuck,
+        };
+      }),
+    );
+    const readout = buildReadout({
       now,
       days,
       accounts: { registered: counts.total, verified: counts.verified },
@@ -58,5 +87,6 @@ export function createReadoutService(deps: ReadoutDeps): (days: number) => Promi
       }),
       feedback,
     });
+    return { ...readout, weakLessons };
   };
 }

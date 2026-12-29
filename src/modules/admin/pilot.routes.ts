@@ -13,6 +13,8 @@ const inviteEntry = z.strictObject({
   expiresInDays: z.number().int().min(1).max(365).optional(),
 });
 
+import { authLocals } from "../auth/auth.middleware.js";
+import { matchPeople, searchQuery } from "./search.js";
 /** Pilot cohort: invitations, the feedback inbox and the readout (Sprint 7). */
 export function createPilotAdminRouter(deps: AdminDeps, guards: StaffGuards): Router {
   const router = Router();
@@ -87,9 +89,12 @@ export function createPilotAdminRouter(deps: AdminDeps, guards: StaffGuards): Ro
         ...pageQuery,
         status: z.enum(FEEDBACK_STATUSES).optional(),
         category: z.enum(FEEDBACK_CATEGORIES).optional(),
+        q: searchQuery,
       })
       .parse(req.query);
-    const page = await deps.feedback.list(q);
+    const userIds =
+      q.q === undefined ? undefined : await matchPeople(deps.users, q.q, authLocals(res).user);
+    const page = await deps.feedback.list({ ...q, userIds });
     const people = new Map(
       (
         await Promise.all(

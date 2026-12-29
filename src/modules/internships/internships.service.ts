@@ -1,3 +1,5 @@
+import { NOTICE_KINDS } from "../notices/notices.types.js";
+import type { NoticeSink } from "../notices/notices.service.js";
 import { AppError, notFound } from "../../core/errors.js";
 import type { Page } from "../../core/page.js";
 import { ipPrefix } from "../../core/security/tokens.js";
@@ -32,6 +34,9 @@ import type {
   PostingListQuery,
   PostingRepository,
 } from "./internships.repository.js";
+import { cleanTags, funnel, MAX_REVIEWERS, MAX_TAGS } from "./internships.selection.js";
+import { can } from "../auth/permissions.js";
+import { ROLES } from "../users/users.types.js";
 import { AGREEMENT_VERSION } from "./internships.types.js";
 import type {
   Application,
@@ -51,6 +56,7 @@ export interface InternshipServiceDeps {
   users: UserRepository;
   audit: AuditLog;
   mailer: Mailer;
+  notices?: NoticeSink;
   /** How many interns one supervisor may guide at the same time (proposal: limit intern numbers). */
   perSupervisor: number;
   /** The reusable applicant profile and saved drafts (the "easier applying" features). Optional. */
@@ -98,6 +104,7 @@ export interface PostingInput {
   perks: string[];
   startsOn?: Date | undefined;
   screeningQuestions: ScreeningQuestion[];
+  criteria?: Posting["criteria"] | undefined;
   opensAt?: Date | undefined;
   closesAt?: Date | undefined;
 }
@@ -188,9 +195,27 @@ export function createInternshipService(deps: InternshipServiceDeps) {
     });
   }
 
-  /** Mail problems never fail a request; the mailer already logs without addresses. */
-  async function notify(user: User | null, title: string, kind: InternshipMail): Promise<void> {
+  /**
+   * Tells an applicant: an in-app notice for a staff decision (`occurrence` names it) and an email.
+   * Mail problems never fail a request; the mailer already logs without addresses.
+   */
+  async function notify(
+    user: User | null,
+    title: string,
+    kind: InternshipMail,
+    occurrence?: string,
+  ): Promise<void> {
     if (user === null) return;
+    const noticeKind = NOTICE_KINDS.find((k) => k === `application_${kind}`);
+    if (noticeKind !== undefined && occurrence !== undefined)
+      await deps.notices?.send(user.id, {
+        kind: noticeKind,
+        occurrence,
+        subject: title,
+        path: "/account/internships",
+      });
+    // "Received" is the receipt for something the person just did; later updates follow their Email switch.
+    if (kind !== "received" && !user.notifications.email) return;
     try {
       await mailer.sendInternshipUpdate(user.email, user.displayName, title, kind);
     } catch {
@@ -268,6 +293,15 @@ export function createInternshipService(deps: InternshipServiceDeps) {
       const p = await postings.findBySlug(slug);
       if (p === null || p.status !== "published") throw notFound();
       return p;
+    },
+
+    /** A staff message is waiting: a notice, and an email if they take them. No message text in either. */
+    async tellOfMessage(application: Application, messageId: string): Promise<void> {
+      const [posting, applicant] = await Promise.all([
+        postings.findById(application.postingId),
+        users.findById(application.userId),
+      ]);
+      await notify(applicant, posting?.title ?? "your application", "message", messageId);
     },
 
     // --------------------------------------------------------------- applicant
@@ -581,6 +615,7 @@ export function createInternshipService(deps: InternshipServiceDeps) {
         whoCanApply: [...source.whoCanApply],
         perks: [...source.perks],
         screeningQuestions: source.screeningQuestions.map((q) => ({ ...q })),
+        criteria: (source.criteria ?? []).map((c) => ({ ...c })),
         supervisorIds: [...source.supervisorIds],
         slug: await uniqueSlug(source.title),
         status: "draft",
@@ -690,7 +725,12 @@ export function createInternshipService(deps: InternshipServiceDeps) {
         postings.findById(application.postingId),
         users.findById(application.userId),
       ]);
-      await notify(applicant, posting?.title ?? "your application", to as InternshipMail);
+      await notify(
+        applicant,
+        posting?.title ?? "your application",
+        to as InternshipMail,
+        `${id}:${String(updated.updatedAt.getTime())}`,
+      );
       return updated;
     },
 
@@ -717,6 +757,17 @@ export function createInternshipService(deps: InternshipServiceDeps) {
         targetType: "application",
         targetId: id,
       });
+      // A changed time is no use to someone who is not told.
+      const [posting, applicant] = await Promise.all([
+        postings.findById(application.postingId),
+        users.findById(application.userId),
+      ]);
+      await notify(
+        applicant,
+        posting?.title ?? "your application",
+        "interview",
+        `${id}:${String(updated.updatedAt.getTime())}`,
+      );
       return updated;
     },
 
@@ -849,7 +900,7 @@ export function createInternshipService(deps: InternshipServiceDeps) {
         targetType: "placement",
         targetId: placement.id,
       });
-      await notify(intern, posting.title, "placed");
+      await notify(intern, posting.title, "placed", placement.id);
       return placement;
     },
 
@@ -1046,6 +1097,100 @@ export function createInternshipService(deps: InternshipServiceDeps) {
       return list.items
         .filter((u) => u.deletedAt === undefined && u.suspendedAt === undefined)
         .map((user) => ({ user, active: load[user.id] ?? 0, capacity: perSupervisor }));
+    },
+
+    /** Who can be asked to review: active accounts that may review applications. */
+    async reviewers(): Promise<User[]> {
+      const found = new Map<string, User>();
+      for (const role of ROLES.filter((r) => can([r], "internships:review"))) {
+        for (let page = 1; ; page += 1) {
+          const batch = await users.list({ role, status: "active", page, pageSize: 100 });
+          for (const u of batch.items) found.set(u.id, u);
+          if (page * batch.pageSize >= batch.total || batch.items.length === 0) break;
+        }
+      }
+      return [...found.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
+    },
+
+    async organise(
+      actor: User,
+      id: string,
+      change: { reviewerIds?: string[] | undefined; tags?: string[] | undefined },
+      mode: "replace" | "add",
+      ctx: RequestContext,
+    ): Promise<Application> {
+      const application = await mustApplication(id);
+      const merge = (old: string[] | undefined, next: string[]) =>
+        mode === "add" ? [...new Set([...(old ?? []), ...next])] : [...new Set(next)];
+      const patch: { reviewerIds?: string[]; tags?: string[] } = {};
+      if (change.reviewerIds !== undefined) {
+        const allowed = new Set((await this.reviewers()).map((u) => u.id));
+        // Only newly added people are checked: someone who lost the role must not block other edits.
+        const had = new Set(application.reviewerIds ?? []);
+        if (change.reviewerIds.some((r) => !had.has(r) && !allowed.has(r))) {
+          throw new AppError(422, "NOT_A_REVIEWER", "That person cannot review applications.");
+        }
+        patch.reviewerIds = merge(application.reviewerIds, change.reviewerIds);
+        if (patch.reviewerIds.length > MAX_REVIEWERS) {
+          throw new AppError(422, "TOO_MANY_REVIEWERS", "Too many reviewers for one application.");
+        }
+      }
+      if (change.tags !== undefined) {
+        patch.tags = cleanTags(merge(application.tags, cleanTags(change.tags)));
+        if (patch.tags.length > MAX_TAGS) {
+          throw new AppError(422, "TOO_MANY_TAGS", "Too many tags on one application.");
+        }
+      }
+      const updated = await applications.setSelection(id, patch, now());
+      if (updated === null) throw notFound();
+      await record("admin.internship.application.organise", actor.id, ctx, {
+        targetType: "application",
+        targetId: id,
+      });
+      return updated;
+    },
+
+    async score(
+      actor: User,
+      id: string,
+      scores: { criterionId: string; score: number }[],
+      ctx: RequestContext,
+    ): Promise<Application> {
+      const application = await mustApplication(id);
+      const posting = await postings.findById(application.postingId);
+      const wanted = new Set((posting?.criteria ?? []).map((c) => c.id));
+      const given = new Set(scores.map((s) => s.criterionId));
+      // Every criterion, once: partial cards would make averages incomparable.
+      if (
+        wanted.size === 0 ||
+        given.size !== scores.length ||
+        given.size !== wanted.size ||
+        scores.some((s) => !wanted.has(s.criterionId))
+      ) {
+        throw new AppError(422, "INVALID_SCORES", "Score each of the posting's criteria once.");
+      }
+      const updated = await applications.setScorecard(
+        id,
+        { by: actor.id, at: now(), scores },
+        now(),
+      );
+      if (updated === null) throw notFound();
+      await record("admin.internship.application.score", actor.id, ctx, {
+        targetType: "application",
+        targetId: id,
+      });
+      return updated;
+    },
+
+    async postingFunnel(postingId: string) {
+      if ((await postings.findById(postingId)) === null) throw notFound();
+      const items: Application[] = [];
+      for (let page = 1; page <= 50; page += 1) {
+        const batch = await applications.list({ postingId, page, pageSize: 100 });
+        items.push(...batch.items);
+        if (items.length >= batch.total || batch.items.length === 0) break;
+      }
+      return funnel(items);
     },
 
     async stats() {

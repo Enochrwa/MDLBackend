@@ -1,3 +1,4 @@
+import { escapeRegex } from "../../core/page.js";
 import { Types, trusted } from "mongoose";
 import { CertificateModel } from "./certificates.model.js";
 import { PUBLIC_ID_PATTERN } from "./certificates.types.js";
@@ -84,10 +85,18 @@ export function createMongoCertificateRepository(): CertificateRepository {
       ).lean();
       return d === null ? null : toCertificate(d);
     },
-    async list({ status, page, pageSize }) {
+    async list({ status, q, userIds, page, pageSize }) {
       const f: Record<string, unknown> = {};
       if (status === "valid") f["revokedAt"] = trusted({ $exists: false });
       if (status === "revoked") f["revokedAt"] = trusted({ $exists: true });
+      if (q !== undefined) {
+        const starts = trusted({ $regex: `^${escapeRegex(q)}`, $options: "i" });
+        f["$or"] = [
+          { learnerName: starts },
+          { courseTitle: starts },
+          { userId: trusted({ $in: (userIds ?? []).filter(oid) }) },
+        ];
+      }
       const filter = trusted(f) as never;
       const [docs, total] = await Promise.all([
         CertificateModel.find(filter)

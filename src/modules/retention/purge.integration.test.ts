@@ -1,3 +1,5 @@
+import { LessonFeedbackModel } from "../lessonFeedback/lessonFeedback.model.js";
+import { NoticeModel } from "../notices/notices.model.js";
 import mongoose, { Types } from "mongoose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EntitlementModel, RedemptionModel } from "../access/access.model.js";
@@ -84,6 +86,13 @@ describe.skipIf(uri === undefined)("account purge (integration)", () => {
       firstStartedAt: now,
       lastActivityAt: now,
     });
+    await LessonFeedbackModel.create({
+      userId,
+      courseId,
+      lessonId,
+      answer: "stuck",
+      updatedAt: now,
+    });
     await EntitlementModel.create({
       userId,
       scope: { type: "all" },
@@ -91,6 +100,14 @@ describe.skipIf(uri === undefined)("account purge (integration)", () => {
       grantedAt: now,
     });
     await RedemptionModel.create({ codeId: new Types.ObjectId(), userId, at: now });
+    await NoticeModel.create({
+      userId,
+      kind: "quiz_reopened",
+      dedupeKey: "quiz_reopened:l:1",
+      subject: "Quiz",
+      path: "/learning",
+      createdAt: now,
+    });
     await ReferralCodeModel.create({ userId, code: `C${email.slice(0, 6).toUpperCase()}X` });
     await ReferralEventModel.create({
       at: now,
@@ -117,6 +134,8 @@ describe.skipIf(uri === undefined)("account purge (integration)", () => {
     expect(await AuthTokenModel.countDocuments(byGone)).toBe(0);
     expect(await EnrolmentModel.countDocuments(byGone)).toBe(0);
     expect(await ProgressModel.countDocuments(byGone)).toBe(0);
+    expect(await LessonFeedbackModel.countDocuments(byGone)).toBe(0);
+    expect(await LessonFeedbackModel.countDocuments({ userId: stays.userId })).toBe(1);
     expect(await EntitlementModel.countDocuments(byGone)).toBe(0);
     expect(await RedemptionModel.countDocuments(byGone)).toBe(0);
     expect(await ReferralCodeModel.countDocuments(byGone)).toBe(0);
@@ -128,6 +147,8 @@ describe.skipIf(uri === undefined)("account purge (integration)", () => {
     // The other learner is untouched.
     expect(await SessionModel.countDocuments({ userId: stays.userId })).toBe(1);
     expect(await UserModel.countDocuments({ _id: stays.userId })).toBe(1);
+    expect(await NoticeModel.countDocuments({ userId: gone.userId })).toBe(0);
+    expect(await NoticeModel.countDocuments({ userId: stays.userId })).toBe(1);
   });
 
   it("refuses to purge an account that is not soft-deleted", async () => {

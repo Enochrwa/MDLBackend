@@ -18,6 +18,7 @@ export const LEAD_KINDS = [
   "partner_inquiry",
   "course_interest",
   "internship_interest",
+  "career_application",
 ] as const;
 
 export const AGE_BRACKETS = ["under_16", "16_plus"] as const;
@@ -76,6 +77,13 @@ const contact = z.strictObject({
   message: text(10, 2000),
 });
 
+const careerApplication = z.strictObject({
+  kind: z.literal("career_application"),
+  ...base,
+  interest: text(2, 100),
+  message: text(10, 2000),
+});
+
 const serviceRequest = z.strictObject({
   kind: z.literal("service_request"),
   ...base,
@@ -123,6 +131,7 @@ export const leadInputSchema = z.discriminatedUnion("kind", [
   partnerInquiry,
   courseInterest,
   internshipInterest,
+  careerApplication,
 ]);
 
 export type LeadInput = z.infer<typeof leadInputSchema>;

@@ -1,3 +1,5 @@
+import { createThreadService } from "./modules/internships/internships.thread.js";
+import type { ThreadRepository } from "./modules/internships/internships.thread.js";
 import express from "express";
 import type { Express } from "express";
 import { pinoHttp } from "pino-http";
@@ -17,6 +19,7 @@ import { createCspRouter } from "./modules/csp/csp.routes.js";
 import { createHealthRouter } from "./modules/health/health.routes.js";
 import { createLeadsRouter } from "./modules/leads/leads.routes.js";
 import { createLeadService } from "./modules/leads/leads.service.js";
+import { createLeadAcknowledger } from "./modules/leads/leads.ack.js";
 import type { LeadRepository } from "./modules/leads/leads.repository.js";
 import type { BreachChecker } from "./core/security/breach.js";
 import type { PasswordHasher } from "./core/security/password.js";
@@ -47,6 +50,8 @@ import { createCertificatesRouter } from "./modules/certificates/certificates.ro
 import { createCertificatesService } from "./modules/certificates/certificates.service.js";
 import type { CertificateRepository } from "./modules/certificates/certificates.types.js";
 import type { InstructorAgreementRepository } from "./modules/instructors/instructors.types.js";
+import type { LessonFeedbackRepository } from "./modules/lessonFeedback/lessonFeedback.types.js";
+import { createSearchRouter } from "./modules/search/search.js";
 import { createCoursesRouter } from "./modules/courses/courses.routes.js";
 import { createCoursesService } from "./modules/courses/courses.service.js";
 import type {
@@ -93,6 +98,9 @@ import type { FeedbackRepository } from "./modules/feedback/feedback.types.js";
 import { createPilotRouter } from "./modules/pilot/pilot.routes.js";
 import { createPilotService } from "./modules/pilot/pilot.service.js";
 import type { PilotInviteRepository } from "./modules/pilot/pilot.types.js";
+import { createNoticesRouter } from "./modules/notices/notices.routes.js";
+import { createNoticesService } from "./modules/notices/notices.service.js";
+import type { NoticeRepository } from "./modules/notices/notices.types.js";
 import { createReadoutService } from "./modules/pilot/readout.service.js";
 import type { ObjectStore } from "./core/storage/objectStore.js";
 import { createYoutubeResolver } from "./modules/media/youtube.resolve.js";
@@ -115,6 +123,7 @@ export interface AppDeps {
   catalogue: CatalogueRepository;
   enrolments: EnrolmentRepository;
   progress: ProgressRepository;
+  lessonFeedback: LessonFeedbackRepository;
   catalogueAdmin: CatalogueAdminRepository;
   /** Graded work, certificates and instructor agreements (Sprint 8). */
   quizAttempts: QuizAttemptRepository;
@@ -131,11 +140,14 @@ export interface AppDeps {
   internshipPostings: PostingRepository;
   internshipApplications: ApplicationRepository;
   internshipPlacements: PlacementRepository;
+  internshipThread: ThreadRepository;
   entitlements: EntitlementRepository;
   unlockCodes: UnlockCodeRepository;
   settings: SettingsRepository;
   pilotInvites: PilotInviteRepository;
   feedback: FeedbackRepository;
+  /** In-app notices (Sprint 18). */
+  notices: NoticeRepository;
   /** Clients, projects, case studies and group training (Sprint 9). */
   delivery: DeliveryRepositories;
   mailer: Mailer;
@@ -267,10 +279,13 @@ export function createApp(deps: AppDeps): Express {
   app.use(createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_GENERAL_PER_MINUTE }));
   app.use(originGuard(env.CORS_ORIGINS));
   // Every body is JSON except a profile photo upload, whose body is the image itself (see avatar.routes.ts).
-  // Same for a proposal or agreement upload by staff (see projects.upload.routes.ts).
+  // Same for a proposal or agreement upload by staff (see projects.upload.routes.ts) and an applicant's CV.
+  // A PUT with these bodies cannot be sent cross-site without a CORS preflight.
   app.use((req, res, next) =>
     req.method === "PUT" &&
-    (req.path === "/api/v1/users/me/avatar" || req.path.startsWith("/api/v1/admin/project-files/"))
+    (req.path === "/api/v1/users/me/avatar" ||
+      req.path.startsWith("/api/v1/admin/project-files/") ||
+      /^\/api\/v1\/internships\/applications\/[^/]+\/cv$/.test(req.path))
       ? next()
       : requireJson(req, res, next),
   );
@@ -280,6 +295,14 @@ export function createApp(deps: AppDeps): Express {
   const leadService = createLeadService({
     repository: leadRepository,
     retentionDays: env.LEAD_RETENTION_DAYS,
+    acknowledge: createLeadAcknowledger({
+      mailer: deps.mailer,
+      store: rateStore,
+      secret: rateSecret,
+      dailyLimit: env.LEAD_ACK_DAILY_LIMIT,
+      logger,
+    }),
+    onProblem: (err) => logger.warn({ err }, "enquiry acknowledgement failed"),
   });
   app.use(
     "/api/v1/leads",
@@ -426,6 +449,7 @@ export function createApp(deps: AppDeps): Express {
       redeemLimiter: sharedLimiter("redeem", 15 * 60_000, 10),
     }),
   );
+  const notices = createNoticesService({ notices: deps.notices, users: deps.users, logger, now });
   const internshipExtras = createExtrasService({
     postings: deps.internshipPostings,
     applications: deps.internshipApplications,
@@ -438,6 +462,7 @@ export function createApp(deps: AppDeps): Express {
     now,
   });
   const internships = createInternshipService({
+    notices,
     postings: deps.internshipPostings,
     applications: deps.internshipApplications,
     placements: deps.internshipPlacements,
@@ -454,9 +479,18 @@ export function createApp(deps: AppDeps): Express {
     },
     now,
   });
+  const thread = createThreadService({
+    repo: deps.internshipThread,
+    setAwaitingReply: async (id, awaitingReply, at) => {
+      await deps.internshipApplications.patch(id, { awaitingReply }, at);
+    },
+    tellApplicant: (application, messageId) => internships.tellOfMessage(application, messageId),
+    now,
+  });
   app.use(
     "/api/v1",
     createInternshipsRouter({
+      thread,
       auth,
       cookie,
       internships,
@@ -477,16 +511,19 @@ export function createApp(deps: AppDeps): Express {
     ...(deps.now === undefined ? {} : { now: deps.now }),
   });
   const assessments = createAssessmentsService({
+    notices,
     courses,
     catalogue: deps.catalogue,
     catalogueAdmin: deps.catalogueAdmin,
     attempts: deps.quizAttempts,
     submissions: deps.submissions,
+    mailer: deps.mailer,
     users: deps.users,
     audit: deps.audit,
     now,
   });
   const certificates = createCertificatesService({
+    notices,
     certificates: deps.certificates,
     catalogue: deps.catalogue,
     enrolments: deps.enrolments,
@@ -494,6 +531,44 @@ export function createApp(deps: AppDeps): Express {
     audit: deps.audit,
     now,
   });
+  /** The learner's own answers, with course and lesson names they can read. */
+  const lessonFeedbackExport = async (userId: string) => {
+    const rows = await deps.lessonFeedback.listForUser(userId);
+    const found = await deps.catalogue.findCoursesByIds([...new Set(rows.map((r) => r.courseId))]);
+    const lessons = (
+      await Promise.all(found.map((c) => deps.catalogue.listPublishedLessons(c.id)))
+    ).flat();
+    return rows.map((r) => ({
+      course: found.find((c) => c.id === r.courseId)?.slug ?? "(removed course)",
+      lesson: lessons.find((l) => l.id === r.lessonId)?.slug ?? "(retired lesson)",
+      answer: r.answer,
+      ...(r.note === undefined ? {} : { note: r.note }),
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+  };
+  app.use(
+    "/api/v1/search",
+    createSearchRouter({
+      courses: async () => {
+        const { categories, courses: cards } = await courses.catalogue({});
+        const names = new Map(categories.map((c) => [c.slug, c.name]));
+        return cards.map((c) => ({
+          slug: c.slug,
+          title: c.title,
+          summary: c.summary,
+          keywords: [...c.tags, names.get(c.category.slug) ?? ""],
+        }));
+      },
+      internships: async () =>
+        (await internships.listPublic()).map((p) => ({
+          slug: p.slug,
+          title: p.title,
+          summary: p.summary,
+          keywords: [p.location, p.department.replace(/_/g, " ")],
+        })),
+      limiter: sharedLimiter("search", 60_000, 60),
+    }),
+  );
   const strictLimiter = sharedLimiter("staff-strict", 15 * 60_000, 20);
   const delivery = deps.delivery;
   const documentMaxBytes = env.PROJECT_DOCUMENT_MAX_MB * 1_048_576;
@@ -571,11 +646,13 @@ export function createApp(deps: AppDeps): Express {
       progress: deps.progress,
       assessments,
       agreements: deps.instructorAgreements,
+      lessonFeedback: deps.lessonFeedback,
       certificates,
       leads: deps.leadAdmin,
       referrals: deps.referrals,
       referralService,
       internships,
+      thread,
       search,
       access,
       entitlements: deps.entitlements,
@@ -595,6 +672,7 @@ export function createApp(deps: AppDeps): Express {
         referrals: deps.referrals,
         enrolments: deps.enrolments,
         progress: deps.progress,
+        lessonFeedback: deps.lessonFeedback,
         catalogueAdmin: deps.catalogueAdmin,
         settings: deps.settings,
         feedback: deps.feedback,
@@ -641,6 +719,8 @@ export function createApp(deps: AppDeps): Express {
       auth,
       courses,
       assessments,
+      lessonFeedback: deps.lessonFeedback,
+      now,
       cookie,
       writeLimiter: createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_LEARNING_PER_MINUTE }),
       submitLimiter: sharedLimiter("quiz-submit", 60_000, 20),
@@ -654,6 +734,15 @@ export function createApp(deps: AppDeps): Express {
       cookie,
       writeLimiter: createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_LEARNING_PER_MINUTE }),
       verifyLimiter: sharedLimiter("certificate-verify", 60_000, 60),
+    }),
+  );
+  app.use(
+    "/api/v1",
+    createNoticesRouter({
+      auth,
+      cookie,
+      notices,
+      writeLimiter: createLimiter({ windowMs: 60_000, limit: env.RATE_LIMIT_LEARNING_PER_MINUTE }),
     }),
   );
   // The photo upload must be mounted before the users router, whose own routes would otherwise answer first.
@@ -698,7 +787,9 @@ export function createApp(deps: AppDeps): Express {
       cookie,
       exportLearning: async (userId) => ({
         ...(await courses.exportLearning(userId)),
+        lessonFeedback: await lessonFeedbackExport(userId),
         certificates: await certificates.exportFor(userId),
+        notices: await notices.exportFor(userId),
       }),
       exportInternshipExtras: async (userId) => {
         const e = deps.internshipExtras;
@@ -733,7 +824,16 @@ export function createApp(deps: AppDeps): Express {
           internships.myPlacements(userId),
         ]);
         // The applicant's own view: reviewer notes and scores are staff-only and never exported.
+        const threads = await deps.internshipThread.exportFor(userId);
         return {
+          // Messages both ways, and which CVs are held (each can be downloaded from its application).
+          messages: threads.messages.map((m) => ({
+            applicationId: m.applicationId,
+            fromStaff: m.fromStaff,
+            text: m.text,
+            at: m.at,
+          })),
+          cvs: threads.cvs,
           applications: apps.map((r) => applicantApplicationDto(r.application, r.posting)),
           placements: placed.map((r) =>
             applicantPlacementDto(r.placement, r.posting, r.supervisor),

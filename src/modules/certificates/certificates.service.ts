@@ -4,6 +4,7 @@ import { ipPrefix } from "../../core/security/tokens.js";
 import type { AuditLog } from "../audit/audit.js";
 import type { RequestContext } from "../auth/auth.service.js";
 import type { CatalogueRepository, EnrolmentRepository } from "../courses/courses.repository.js";
+import type { NoticeSink } from "../notices/notices.service.js";
 import type { UserRepository } from "../users/users.repository.js";
 import type { Certificate, CertificateRepository } from "./certificates.types.js";
 
@@ -13,6 +14,7 @@ export interface CertificatesDeps {
   enrolments: EnrolmentRepository;
   users: Pick<UserRepository, "findById">;
   audit: AuditLog;
+  notices?: NoticeSink;
   now?: () => Date;
   /** Test hook: supply ids instead of random ones. */
   newPublicId?: () => string;
@@ -120,6 +122,12 @@ export function createCertificatesService(deps: CertificatesDeps) {
         outcome: "success",
         meta: { targetType: "certificate", targetId: created.id, courseSlug: course.slug },
       });
+      await deps.notices?.send(userId, {
+        kind: "certificate_issued",
+        occurrence: created.id,
+        subject: created.courseTitle,
+        path: `/certificate/${created.publicId}`,
+      });
       return own(created);
     },
 
@@ -168,6 +176,8 @@ export function createCertificatesService(deps: CertificatesDeps) {
       page: number;
       pageSize: number;
       status?: "valid" | "revoked" | undefined;
+      q?: string | undefined;
+      userIds?: string[] | undefined;
     }) {
       const page = await certificates.list(query);
       return {
@@ -195,8 +205,16 @@ export function createCertificatesService(deps: CertificatesDeps) {
       const found = await certificates.findById(input.id);
       if (found === null) throw notFound();
       const at = now();
-      if (found.revokedAt === undefined)
+      if (found.revokedAt === undefined) {
         await certificates.revoke(input.id, { by: input.by, at, reason: input.reason });
+        // The reason is staff data and stays out of the notice.
+        await deps.notices?.send(found.userId, {
+          kind: "certificate_revoked",
+          occurrence: found.id,
+          subject: found.courseTitle,
+          path: "/learning",
+        });
+      }
       await audit.append({
         at,
         actorId: input.by,

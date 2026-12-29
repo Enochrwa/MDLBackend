@@ -10,9 +10,13 @@ import { getRequestId } from "../../core/errors.js";
 import { catalogueQuerySchema, progressBodySchema, slugParam } from "./courses.schema.js";
 import type { CoursesService } from "./courses.service.js";
 import type { AssessmentsService } from "../assessments/assessments.service.js";
+import { lessonFeedbackBody } from "../lessonFeedback/lessonFeedback.schema.js";
+import type { LessonFeedbackRepository } from "../lessonFeedback/lessonFeedback.types.js";
 import { submitAssignmentBody, submitQuizBody } from "../assessments/assessments.schema.js";
 
 interface Deps {
+  lessonFeedback: LessonFeedbackRepository;
+  now: () => Date;
   auth: AuthService;
   courses: CoursesService;
   cookie: SessionCookieConfig;
@@ -36,6 +40,8 @@ export function createCoursesRouter({
   cookie,
   writeLimiter,
   submitLimiter,
+  lessonFeedback,
+  now,
 }: Deps): Router {
   const router = Router();
   const required = requireAuth(auth, cookie);
@@ -68,7 +74,11 @@ export function createCoursesRouter({
   router.get("/learning", required, async (_req, res) => {
     const { user } = authLocals(res);
     guard(user, "learning:read");
-    res.json({ items: await courses.myLearning(user.id) });
+    const [items, attention] = await Promise.all([
+      courses.myLearning(user.id),
+      courses.attention(user.id),
+    ]);
+    res.json({ items, attention });
   });
 
   router.get("/courses/:slug/enrolment", required, async (req, res) => {
@@ -126,6 +136,57 @@ export function createCoursesRouter({
         contextOf(req, getRequestId(res)),
       );
       res.json({ enrolment });
+    },
+  );
+
+  // ----- "Was this lesson helpful?" (Sprint 23). Only for people actually taking the course. -----------
+  const takingLesson = async (userId: string, params: Record<string, unknown>) => {
+    const { course, lesson, enrolment } = await courses.authorise(
+      userId,
+      slugParam.parse(params["slug"]),
+      slugParam.parse(params["lessonSlug"]),
+    );
+    // A free preview is readable without enrolling, but an answer belongs to a learner of the course.
+    if (
+      enrolment === null ||
+      enrolment.status === "withdrawn" ||
+      enrolment.access.state !== "unlocked"
+    )
+      throw new AppError(403, "ENROLMENT_REQUIRED", "Enrol in this course first.");
+    return { course, lesson };
+  };
+  const own = (row: { answer: string; note?: string | undefined } | null) =>
+    row === null
+      ? null
+      : { answer: row.answer, ...(row.note === undefined ? {} : { note: row.note }) };
+
+  router.get("/courses/:slug/lessons/:lessonSlug/feedback", required, async (req, res) => {
+    const { user } = authLocals(res);
+    guard(user, "learning:read");
+    const { lesson } = await takingLesson(user.id, req.params);
+    res.json({ feedback: own(await lessonFeedback.find(user.id, lesson.id)) });
+  });
+
+  router.put(
+    "/courses/:slug/lessons/:lessonSlug/feedback",
+    required,
+    writeLimiter,
+    async (req, res) => {
+      const { user } = authLocals(res);
+      guard(user, "learning:write");
+      const { answer, note } = lessonFeedbackBody.parse(req.body);
+      const { course, lesson } = await takingLesson(user.id, req.params);
+      const row = {
+        userId: user.id,
+        courseId: course.id,
+        lessonId: lesson.id,
+        answer,
+        // A note explains a problem; "yes" clears an older one.
+        note: answer === "yes" || note === "" ? undefined : note,
+        updatedAt: now(),
+      };
+      await lessonFeedback.save(row);
+      res.json({ feedback: own(row) });
     },
   );
 

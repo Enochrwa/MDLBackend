@@ -4,6 +4,7 @@ import type { AuditAction, AuditLog } from "../audit/audit.js";
 import type { RequestContext } from "../auth/auth.service.js";
 import type { Mailer } from "../auth/mailer.js";
 import type { UserRepository } from "../users/users.repository.js";
+import { wantsEmail } from "../users/notify.js";
 import { isActive } from "../users/users.types.js";
 import type { User } from "../users/users.types.js";
 import {
@@ -98,6 +99,9 @@ export interface ApplyCheck {
 
 const MAX_SAVED = 50;
 const ALERT_BATCH = 200;
+const ALERT_PAGE = 500;
+const ALERT_TRIES = 3;
+const ALERT_RETRY_MS = 60 * 60 * 1000;
 const REMINDER_BATCH = 200;
 const REMINDER_DAYS = 3;
 
@@ -171,6 +175,57 @@ export function createExtrasService(deps: ExtrasDeps) {
     const p = await postings.findBySlug(slug);
     if (p === null || p.status !== "published") throw notFound();
     return p;
+  }
+
+  /** Sends up to one batch of queued alert emails. Safe to run from several processes at once. */
+  async function flushAlerts(): Promise<number> {
+    let sent = 0;
+    let failed = 0;
+    const seen = new Map<string, Posting | null>();
+    for (let n = 0; n < ALERT_BATCH; n += 1) {
+      const row = await extras.alertDeliveries.claim(now());
+      if (row === null) break;
+      if (!seen.has(row.postingId)) seen.set(row.postingId, await postings.findById(row.postingId));
+      const posting = seen.get(row.postingId) ?? null;
+      const [user, alert] = await Promise.all([
+        users.findById(row.userId),
+        extras.alerts.get(row.userId),
+      ]);
+      // Things can change while a row waits: the posting closes, or the person turns the alert off.
+      if (
+        posting === null ||
+        posting.status !== "published" ||
+        (posting.closesAt !== undefined && posting.closesAt <= now()) ||
+        user === null ||
+        !isActive(user) ||
+        alert?.active !== true
+      ) {
+        await extras.alertDeliveries.finish(row.id, "skipped");
+        continue;
+      }
+      try {
+        await mailer.sendInternshipAlert(user.email, user.displayName, posting.title, posting.slug);
+        await extras.alertDeliveries.finish(row.id, "sent");
+        sent += 1;
+      } catch {
+        failed += 1;
+        const again = row.tries + 1 < ALERT_TRIES;
+        await extras.alertDeliveries.retry(
+          row.id,
+          again ? new Date(now().getTime() + ALERT_RETRY_MS) : null,
+        );
+      }
+    }
+    if (sent + failed > 0) {
+      const left = await extras.alertDeliveries.pendingCount();
+      await record(
+        "internship.alerts.sent",
+        undefined,
+        undefined,
+        `sent ${String(sent)}, failed ${String(failed)}, waiting ${String(left)}`,
+      );
+    }
+    return sent;
   }
 
   return {
@@ -322,6 +377,21 @@ export function createExtrasService(deps: ExtrasDeps) {
     },
 
     // --------------------------------------------------------------------- drafts
+    /** Unfinished applications whose posting the person can still see, newest first. */
+    async myDrafts(user: User) {
+      const drafts = await extras.drafts.listByUser(user.id);
+      const rows = await Promise.all(
+        drafts.map(async (d) => ({ d, p: await postings.findById(d.postingId) })),
+      );
+      return rows
+        .flatMap(({ d, p }) =>
+          p?.status === "published"
+            ? [{ slug: p.slug, title: p.title, updatedAt: d.updatedAt.toISOString() }]
+            : [],
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    },
+
     async getDraft(user: User, slug: string): Promise<InternshipDraft | null> {
       const posting = await postings.findBySlug(slug);
       if (posting === null) return null;
@@ -417,40 +487,30 @@ export function createExtrasService(deps: ExtrasDeps) {
       await extras.alerts.remove(user.id);
     },
 
-    /** Mails people whose alert matches a posting that just went live. At most 200 per posting. */
+    /**
+     * Queues every person whose alert matches a posting that just went live, then sends the first batch. The hourly
+     * job sends the rest, so a long list is finished instead of being cut off.
+     */
     async notifyAlerts(posting: Posting): Promise<number> {
-      const alerts = await extras.alerts.listActive(1000);
-      const words = (a: InternshipAlert): string[] => tokens(a.keywords);
-      const matching = alerts
-        .filter((a) => a.departments.length === 0 || a.departments.includes(posting.department))
-        .filter((a) => a.modes.length === 0 || a.modes.includes(posting.mode))
-        .filter((a) => matchesText(posting, words(a)))
-        .slice(0, ALERT_BATCH);
-      let sent = 0;
-      for (const alert of matching) {
-        const user = await users.findById(alert.userId);
-        if (user === null || !isActive(user)) continue;
-        try {
-          await mailer.sendInternshipAlert(
-            user.email,
-            user.displayName,
-            posting.title,
-            posting.slug,
-          );
-          sent += 1;
-        } catch {
-          /* a mail problem never stops the others */
-        }
-      }
-      if (sent > 0)
-        await record(
-          "internship.alerts.sent",
-          undefined,
-          undefined,
-          `${String(sent)} for ${posting.slug}`,
+      let after: string | undefined;
+      for (;;) {
+        const page = await extras.alerts.listActive(ALERT_PAGE, after);
+        const matching = page
+          .filter((a) => a.departments.length === 0 || a.departments.includes(posting.department))
+          .filter((a) => a.modes.length === 0 || a.modes.includes(posting.mode))
+          .filter((a) => matchesText(posting, tokens(a.keywords)));
+        await extras.alertDeliveries.enqueue(
+          posting.id,
+          matching.map((a) => a.userId),
+          now(),
         );
-      return sent;
+        after = page.at(-1)?.userId;
+        if (page.length < ALERT_PAGE) break;
+      }
+      return flushAlerts();
     },
+
+    flushAlerts,
 
     // ----------------------------------------------------------------- automation
     /**
@@ -462,6 +522,8 @@ export function createExtrasService(deps: ExtrasDeps) {
       const at = now();
       const published = await postings.listPublished();
       let closed = 0;
+      // Alert emails that did not fit in the first batch, or that failed earlier.
+      await flushAlerts();
       for (const p of published) {
         if (p.closesAt !== undefined && p.closesAt.getTime() <= at.getTime()) {
           await postings.update(p.id, { status: "closed" }, at);
@@ -511,8 +573,7 @@ export function createExtrasService(deps: ExtrasDeps) {
             extras.saves.markReminded(item.userId, item.postingId, at),
             extras.drafts.markReminded(item.userId, item.postingId, at),
           ]);
-          if (posting === undefined || user === null || !isActive(user) || applied !== null)
-            continue;
+          if (posting === undefined || !wantsEmail(user) || applied !== null) continue;
           const days = Math.max(
             0,
             Math.ceil(((posting.closesAt?.getTime() ?? at.getTime()) - at.getTime()) / DAY_MS),

@@ -356,3 +356,114 @@ describe("assignments", () => {
     expect((await support.get("/assignments")).status).toBe(403);
   });
 });
+
+describe("extra quiz attempts (Sprint 17, N1)", () => {
+  /** A learner who has used every attempt, plus the lockout row staff see for them. */
+  async function locked() {
+    const s = setup();
+    const learner = await enrolled(s, "a@example.rw");
+    for (;;) {
+      const res = await attempt(learner.api, WRONG, s.key());
+      if (res.body.quizState.attemptsLeft === 0) break;
+    }
+    const admin = await s.t.staff("admin@example.rw");
+    const list = await admin.get("/quiz-lockouts");
+    const row = list.body.items[0] as { userId: string; lessonId?: never; lesson: { id: string } };
+    const grant = { userId: row.userId, lessonId: row.lesson.id, reason: "Studied again" };
+    return { s, learner, admin, list, grant };
+  }
+
+  it("lists a locked learner without their email and lets them pass after a grant", async () => {
+    const { s, learner, admin, list, grant } = await locked();
+    expect(list.body.items).toHaveLength(1);
+    expect(JSON.stringify(list.body)).not.toContain("a@example.rw");
+
+    expect((await admin.post("/quiz-grants", grant)).status).toBe(201);
+    expect(s.t.mailer.sent.filter((m) => m.update === "quiz_reopened")).toHaveLength(1);
+
+    // Not open for a day, and the answers are hidden again meanwhile.
+    const early = await attempt(learner.api, RIGHT, s.key());
+    expect(early.status).toBe(409);
+    expect(early.body.error.code).toBe("ATTEMPT_NOT_OPEN");
+    const waiting = await learner.api.get(`/courses/${COURSE}/lessons/${QUIZ}`);
+    expect(waiting.body.lesson.quizState.retryOpensAt).toBeDefined();
+    expect(waiting.body.lesson.quizState.review).toBeUndefined();
+
+    for (const g of await s.t.quizAttempts.listGrantsForUser(grant.userId)) g.opensAt = new Date(0);
+    const res = await attempt(learner.api, RIGHT, s.key());
+    expect(res.status).toBe(201);
+    expect(res.body.result.passed).toBe(true);
+    expect((await admin.get("/quiz-lockouts")).body.items).toHaveLength(0);
+  });
+
+  it("gives one extra try, only to a locked learner", async () => {
+    const { s, admin, grant } = await locked();
+    expect((await admin.post("/quiz-grants", grant)).status).toBe(201);
+    const again = await admin.post("/quiz-grants", grant);
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe("NOT_LOCKED");
+    expect(await s.t.quizAttempts.listGrantsForUser(grant.userId)).toHaveLength(1);
+    expect((await admin.post("/quiz-grants", { ...grant, reason: "" })).status).toBe(400);
+  });
+
+  it("pages the list and refuses unknown or oversized paging", async () => {
+    const { admin } = await locked();
+    const res = await admin.get("/quiz-lockouts?page=2&pageSize=1");
+    expect(res.body).toMatchObject({ total: 1, page: 2, pageSize: 1, items: [] });
+    expect((await admin.get("/quiz-lockouts?pageSize=1000")).status).toBe(400);
+    expect((await admin.get("/quiz-lockouts?all=1")).status).toBe(400);
+  });
+
+  it("hides another instructor's courses and refuses learners and support", async () => {
+    const { s, learner, grant } = await locked();
+    const instructor = await s.t.staff("i@example.rw", ["instructor"]);
+    expect((await instructor.get("/quiz-lockouts")).body.items).toHaveLength(0);
+    expect((await instructor.post("/quiz-grants", grant)).status).toBe(404);
+    const support = await s.t.staff("s@example.rw", ["support"]);
+    expect((await support.post("/quiz-grants", grant)).status).toBe(403);
+    expect((await learner.api.post("/admin/quiz-grants", grant)).status).toBe(403);
+  });
+});
+
+describe("coursework email follows the Email switch (N3, N5)", () => {
+  const OFFICE = "office-and-productivity";
+
+  async function reviewed(emailOn: boolean) {
+    const s = setup();
+    const l = await s.t.learner("a@example.rw");
+    const api = s.as(l.cookie);
+    await api.post(`/courses/${OFFICE}/enrol`);
+    await api.put(`/courses/${OFFICE}/lessons/assignment-one-page-report/submission`, {
+      text: "My report.",
+    });
+    if (!emailOn)
+      expect(
+        (
+          await s.t.api
+            .put("/api/v1/users/me/notifications")
+            .set(CSRF)
+            .set("Cookie", l.cookie)
+            .send({ email: false })
+        ).status,
+      ).toBe(200);
+    const staff = await s.t.staff("e@example.rw", ["editor"]);
+    const id = (await staff.get("/assignments")).body.items[0].id as string;
+    const res = await staff.post(`/assignments/${id}/review`, {
+      decision: "needs_revision",
+      feedback: "Add a heading.",
+    });
+    expect(res.status).toBe(204);
+    return s.t.mailer.sent.filter((m) => m.kind === "delivery");
+  }
+
+  it("tells the learner, without copying the feedback into the mail", async () => {
+    const mail = await reviewed(true);
+    expect(mail).toHaveLength(1);
+    expect(mail[0]).toMatchObject({ to: "a@example.rw", update: "assignment_revision" });
+    expect(JSON.stringify(mail)).not.toContain("Add a heading");
+  });
+
+  it("sends nothing when the learner switched email off", async () => {
+    expect(await reviewed(false)).toHaveLength(0);
+  });
+});

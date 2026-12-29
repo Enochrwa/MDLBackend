@@ -1,5 +1,11 @@
 import { Types, trusted } from "mongoose";
-import { AlertModel, DraftModel, ProfileModel, SaveModel } from "./internships.extras.model.js";
+import {
+  AlertDeliveryModel,
+  AlertModel,
+  DraftModel,
+  ProfileModel,
+  SaveModel,
+} from "./internships.extras.model.js";
 import type {
   ExtrasRepositories,
   InternshipAlert,
@@ -211,9 +217,60 @@ export function createMongoExtras(): ExtrasRepositories {
         if (!valid(userId)) return false;
         return (await AlertModel.deleteOne({ userId: oid(userId) })).deletedCount > 0;
       },
-      async listActive(limit) {
-        return (await AlertModel.find({ active: true }).limit(limit).lean()).map(toAlert);
+      async listActive(limit, afterUserId) {
+        const after =
+          afterUserId === undefined ? {} : { userId: trusted({ $gt: oid(afterUserId) }) };
+        const docs = await AlertModel.find({ active: true, ...after })
+          .sort({ userId: 1 })
+          .limit(limit)
+          .lean();
+        return docs.map(toAlert);
       },
+    },
+    alertDeliveries: {
+      async enqueue(postingId, userIds, now) {
+        if (userIds.length === 0) return;
+        await AlertDeliveryModel.bulkWrite(
+          userIds.map((userId) => ({
+            updateOne: {
+              filter: { postingId: oid(postingId), userId: oid(userId) },
+              update: {
+                $setOnInsert: { status: "pending", tries: 0, notBefore: now, createdAt: now },
+              },
+              upsert: true,
+            },
+          })),
+          { ordered: false },
+        );
+      },
+      async claim(now) {
+        const d = await AlertDeliveryModel.findOneAndUpdate(
+          { status: "pending", notBefore: trusted({ $lte: now }) },
+          { $set: { status: "sending" } },
+          { returnDocument: "after", sort: { notBefore: 1 } },
+        ).lean();
+        return d === null
+          ? null
+          : {
+              id: String(d._id),
+              postingId: String(d.postingId),
+              userId: String(d.userId),
+              tries: d.tries,
+            };
+      },
+      async finish(id, outcome) {
+        await AlertDeliveryModel.updateOne({ _id: id }, { $set: { status: outcome } });
+      },
+      async retry(id, notBefore) {
+        await AlertDeliveryModel.updateOne(
+          { _id: id },
+          {
+            $set: notBefore === null ? { status: "failed" } : { status: "pending", notBefore },
+            $inc: { tries: 1 },
+          },
+        );
+      },
+      pendingCount: () => AlertDeliveryModel.countDocuments({ status: "pending" }),
     },
     async removeAllForUser(userId): Promise<Record<string, number>> {
       if (!valid(userId)) return {};
@@ -223,6 +280,7 @@ export function createMongoExtras(): ExtrasRepositories {
         drafts: (await DraftModel.deleteMany({ userId: u })).deletedCount,
         saves: (await SaveModel.deleteMany({ userId: u })).deletedCount,
         alerts: (await AlertModel.deleteMany({ userId: u })).deletedCount,
+        alertDeliveries: (await AlertDeliveryModel.deleteMany({ userId: u })).deletedCount,
       };
     },
   };

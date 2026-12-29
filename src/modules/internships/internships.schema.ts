@@ -12,6 +12,7 @@ import {
 import { cleanLink, STAFF_TARGETS } from "./internships.rules.js";
 import { SORTS } from "./internships.discovery.js";
 
+import { MAX_CRITERIA, MAX_REVIEWERS, MAX_TAGS } from "./internships.selection.js";
 const text = (min: number, max: number) => z.string().trim().min(min).max(max);
 const idLike = z.string().trim().min(1).max(40);
 const list = (min: number, max: number, itemMax: number) =>
@@ -109,6 +110,10 @@ const postingBase = {
   startsOn: z.coerce.date().optional(),
   screeningQuestions: questionList,
   supervisorIds: z.array(idLike).max(10),
+  criteria: z
+    .array(z.strictObject({ id: z.string().regex(/^[a-z0-9_]{1,30}$/), label: text(2, 80) }))
+    .max(MAX_CRITERIA)
+    .refine((c) => new Set(c.map((x) => x.id)).size === c.length, "Criterion ids must differ."),
   opensAt: z.coerce.date().optional(),
   closesAt: z.coerce.date().optional(),
 };
@@ -122,6 +127,7 @@ const postingCreateFields = {
   perks: postingBase.perks.default([]),
   screeningQuestions: postingBase.screeningQuestions.default([]),
   supervisorIds: postingBase.supervisorIds.default([]),
+  criteria: postingBase.criteria.default([]),
 };
 
 const datesOrdered = (v: { opensAt?: Date | undefined; closesAt?: Date | undefined }): boolean =>
@@ -222,7 +228,16 @@ export const alertSchema = z.strictObject({
 });
 
 export const applicationQuery = z.strictObject({
-  sort: z.enum(["newest", "oldest", "match"]).optional(),
+  /** Start of the applicant's name, or email for staff who may read users. */
+  q: z.string().trim().max(100).optional(),
+  awaiting: z
+    .enum(["true"])
+    .transform(() => true)
+    .optional(),
+  sort: z.enum(["newest", "oldest", "match", "score"]).optional(),
+  tag: z.string().trim().toLowerCase().max(30).optional(),
+  /** "me", "none" or a staff id. */
+  reviewer: z.union([z.literal("me"), z.literal("none"), idLike]).optional(),
   /** Only applications still unread after this many days. */
   waitingDays: z.coerce.number().int().min(1).max(365).optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
@@ -312,3 +327,25 @@ export const slugParam = z
   .toLowerCase()
   .regex(/^[a-z0-9-]{1,60}$/);
 export const idParam = idLike;
+
+export const reviewersSchema = z.strictObject({
+  reviewerIds: z.array(idLike).max(MAX_REVIEWERS),
+});
+export const tagsSchema = z.strictObject({
+  tags: z.array(z.string().trim().min(1).max(30)).max(MAX_TAGS),
+});
+export const organiseSchema = z
+  .strictObject({
+    ids: z.array(idLike).min(1).max(50),
+    addTags: z.array(z.string().trim().min(1).max(30)).max(MAX_TAGS).default([]),
+    addReviewers: z.array(idLike).max(MAX_REVIEWERS).default([]),
+  })
+  .refine((v) => v.addTags.length + v.addReviewers.length > 0, "Nothing to add.");
+export const scorecardSchema = z.strictObject({
+  scores: z
+    .array(
+      z.strictObject({ criterionId: z.string().max(30), score: z.number().int().min(1).max(5) }),
+    )
+    .min(1)
+    .max(MAX_CRITERIA),
+});

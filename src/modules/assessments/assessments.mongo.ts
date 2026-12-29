@@ -1,8 +1,14 @@
 import { Types, trusted } from "mongoose";
-import { QuizAttemptModel, SubmissionModel } from "./assessments.model.js";
+import { QuizAttemptModel, QuizGrantModel, SubmissionModel } from "./assessments.model.js";
+import { grantKey } from "./assessments.repository.js";
 import type { QuizAttemptRepository, SubmissionRepository } from "./assessments.repository.js";
 import { AttemptConflictError } from "./assessments.types.js";
-import type { AssignmentSubmission, QuizAttempt, SubmissionStatus } from "./assessments.types.js";
+import type {
+  AssignmentSubmission,
+  QuizAttempt,
+  QuizGrant,
+  SubmissionStatus,
+} from "./assessments.types.js";
 
 type Id = { toString(): string };
 const s = (id: Id): string => id.toString();
@@ -37,6 +43,36 @@ const toAttempt = (d: AttemptDoc): QuizAttempt => ({
   incorrectQuestionIds: d.incorrectQuestionIds,
   submittedAt: d.submittedAt,
 });
+
+interface GrantDoc {
+  _id: Id;
+  userId: Id;
+  courseId: Id;
+  lessonId: Id;
+  grantNumber: number;
+  reason: string;
+  grantedBy: Id;
+  grantedAt: Date;
+  opensAt: Date;
+}
+
+const toGrant = (d: GrantDoc): QuizGrant => ({
+  id: s(d._id),
+  userId: s(d.userId),
+  courseId: s(d.courseId),
+  lessonId: s(d.lessonId),
+  grantNumber: d.grantNumber,
+  reason: d.reason,
+  grantedBy: s(d.grantedBy),
+  grantedAt: d.grantedAt,
+  opensAt: d.opensAt,
+});
+
+/** Aggregations do not cast ids, so the course filter is built with ObjectIds. */
+const inCourses = (courseIds: string[] | undefined) =>
+  courseIds === undefined
+    ? {}
+    : { courseId: { $in: courseIds.filter(oid).map((c) => new Types.ObjectId(c)) } };
 
 export function createMongoQuizAttemptRepository(): QuizAttemptRepository {
   const list = async (filter: Record<string, unknown>): Promise<QuizAttempt[]> =>
@@ -83,7 +119,66 @@ export function createMongoQuizAttemptRepository(): QuizAttemptRepository {
     },
     async removeAllForUser(userId) {
       if (!oid(userId)) return 0;
+      await QuizGrantModel.deleteMany({ userId });
       return (await QuizAttemptModel.deleteMany({ userId })).deletedCount;
+    },
+    async listGrants(userId, lessonId) {
+      if (!oid(userId) || !oid(lessonId)) return [];
+      const docs = await QuizGrantModel.find({ userId, lessonId }).sort({ grantNumber: 1 }).lean();
+      return (docs as unknown as GrantDoc[]).map(toGrant);
+    },
+    async listGrantsForUser(userId) {
+      if (!oid(userId)) return [];
+      const docs = await QuizGrantModel.find({ userId }).sort({ grantedAt: 1 }).lean();
+      return (docs as unknown as GrantDoc[]).map(toGrant);
+    },
+    async addGrant(input) {
+      try {
+        const d = await QuizGrantModel.create(input);
+        return toGrant(d.toObject());
+      } catch (e) {
+        if (isDup(e)) return null;
+        throw e;
+      }
+    },
+    async countGrants({ courseIds }) {
+      const rows = await QuizGrantModel.aggregate<{
+        _id: { userId: Id; lessonId: Id };
+        n: number;
+      }>([
+        { $match: inCourses(courseIds) },
+        { $group: { _id: { userId: "$userId", lessonId: "$lessonId" }, n: { $sum: 1 } } },
+      ]);
+      return new Map(rows.map((r) => [grantKey(s(r._id.userId), s(r._id.lessonId)), r.n]));
+    },
+    async listFailed({ courseIds }) {
+      const rows = await QuizAttemptModel.aggregate<{
+        _id: { userId: Id; courseId: Id; lessonId: Id };
+        used: number;
+        best: number;
+        lastAt: Date;
+      }>([
+        { $match: inCourses(courseIds) },
+        {
+          $group: {
+            _id: { userId: "$userId", courseId: "$courseId", lessonId: "$lessonId" },
+            used: { $sum: 1 },
+            best: { $max: "$scorePercent" },
+            passed: { $max: "$passed" },
+            lastAt: { $max: "$submittedAt" },
+          },
+        },
+        { $match: { passed: false } },
+        { $sort: { lastAt: -1, "_id.userId": 1, "_id.lessonId": 1 } },
+      ]).allowDiskUse(true);
+      return rows.map((r) => ({
+        userId: s(r._id.userId),
+        courseId: s(r._id.courseId),
+        lessonId: s(r._id.lessonId),
+        used: r.used,
+        bestScorePercent: r.best,
+        lastAt: r.lastAt,
+      }));
     },
   };
 }
@@ -199,10 +294,11 @@ export function createMongoSubmissionRepository(): SubmissionRepository {
       ).lean();
       return d === null ? null : toSubmission(d);
     },
-    async listQueue({ courseIds, status, page, pageSize }) {
+    async listQueue({ courseIds, userIds, status, page, pageSize }) {
       const f: Record<string, unknown> = {};
       if (status !== undefined) f["status"] = status;
       if (courseIds !== undefined) f["courseId"] = trusted({ $in: courseIds.filter(oid) });
+      if (userIds !== undefined) f["userId"] = trusted({ $in: userIds.filter(oid) });
       const filter = trusted(f) as never;
       const [docs, total] = await Promise.all([
         SubmissionModel.find(filter)

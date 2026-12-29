@@ -1,3 +1,5 @@
+import { memoryNotices } from "./memory.notices.js";
+import { memoryLessonFeedback } from "./memory.lessonFeedback.js";
 import { createApp } from "../app.js";
 import { loadEnv } from "../config/env.js";
 import { createLogger } from "../core/logger.js";
@@ -97,6 +99,8 @@ export function buildTestApp(options: Options = {}) {
   const enrolmentRepo = memoryEnrolments();
   const progressRepo = memoryProgress();
   const quizAttempts = memoryQuizAttempts();
+  const lessonFeedback = memoryLessonFeedback();
+  const notices = memoryNotices();
   const submissions = memorySubmissions();
   const certificates = memoryCertificates();
   const instructorAgreements = memoryAgreements();
@@ -113,6 +117,8 @@ export function buildTestApp(options: Options = {}) {
     catalogue: memoryCatalogue(catalogueData),
     catalogueAdmin: growth.catalogueAdmin,
     quizAttempts,
+    lessonFeedback,
+    notices,
     submissions,
     certificates,
     instructorAgreements,
@@ -150,7 +156,9 @@ export function buildTestApp(options: Options = {}) {
     mailer,
     enrolments: enrolmentRepo,
     progress: progressRepo,
+    lessonFeedback,
     quizAttempts,
+    notices,
     submissions,
     certificates,
     instructorAgreements,

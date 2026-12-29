@@ -6,7 +6,7 @@
 # The base image is pinned by digest (Dependabot's docker ecosystem keeps it current) and the built image is
 # scanned in CI (.github/workflows/security.yml).
 
-FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS deps
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS deps
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 # --ignore-scripts: dependency install scripts are a supply-chain attack path; none are required.
@@ -20,7 +20,7 @@ RUN npm run build
 FROM deps AS prod-deps
 RUN npm prune --omit=dev --ignore-scripts
 
-FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS runtime
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4000

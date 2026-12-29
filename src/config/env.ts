@@ -149,6 +149,10 @@ const envSchema = z
     TURNSTILE_SECRET_KEY: z.string().min(20).max(200).optional(),
     /** Where security and error alerts are emailed (docs/17-operations.md). Without it they are only logged. */
     ALERT_EMAIL: z.email().optional(),
+    /** "We got your message" mails sent in 24 hours across all enquiries. 0 switches them off. */
+    LEAD_ACK_DAILY_LIMIT: z.coerce.number().int().min(0).max(10_000).default(200),
+    /** Minutes between checks for the daily new-enquiry digest to staff. 0 switches the digest off. */
+    LEAD_DIGEST_INTERVAL_MINUTES: z.coerce.number().int().min(0).max(1440).default(15),
     /** Days between an account deletion request and permanent removal of its data. Confirm with counsel. */
     ACCOUNT_PURGE_GRACE_DAYS: z.coerce.number().int().min(1).max(365).default(30),
     /** Minutes between in-process purge runs. 0 disables the timer (use `npm run purge:accounts` from cron). */

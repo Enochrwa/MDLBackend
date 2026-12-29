@@ -36,6 +36,21 @@ quizAttemptSchema.index({ userId: 1, lessonId: 1, attemptNumber: 1 }, { unique: 
 quizAttemptSchema.index({ userId: 1, lessonId: 1, idempotencyKey: 1 }, { unique: true });
 quizAttemptSchema.index({ userId: 1, courseId: 1 });
 
+export const quizGrantSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    courseId: { type: Schema.Types.ObjectId, ref: "Course", required: true },
+    lessonId: { type: Schema.Types.ObjectId, ref: "Lesson", required: true },
+    grantNumber: { type: Number, required: true, min: 1, max: 100 },
+    reason: { type: String, required: true, maxlength: 300 },
+    grantedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    grantedAt: { type: Date, required: true },
+    opensAt: { type: Date, required: true },
+  },
+  options,
+);
+quizGrantSchema.index({ userId: 1, lessonId: 1, grantNumber: 1 }, { unique: true });
+
 export const submissionSchema = new Schema(
   {
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
@@ -58,4 +73,5 @@ submissionSchema.index({ courseId: 1, status: 1, submittedAt: 1 });
 submissionSchema.index({ userId: 1, courseId: 1 });
 
 export const QuizAttemptModel = model("QuizAttempt", quizAttemptSchema);
+export const QuizGrantModel = model("QuizGrant", quizGrantSchema);
 export const SubmissionModel = model("AssignmentSubmission", submissionSchema);

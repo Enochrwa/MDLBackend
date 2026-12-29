@@ -1,4 +1,6 @@
+import { memoryNotices } from "./memory.notices.js";
 import { createServer } from "node:http";
+import { memoryLessonFeedback } from "./memory.lessonFeedback.js";
 import { createApp } from "../app.js";
 import { loadEnv } from "../config/env.js";
 import { createLogger } from "../core/logger.js";
@@ -173,6 +175,8 @@ const app = createApp({
   leadRepository: growth.leads,
   catalogueAdmin: growth.catalogueAdmin,
   quizAttempts: memoryQuizAttempts(),
+  lessonFeedback: memoryLessonFeedback(),
+  notices: memoryNotices(),
   submissions: memorySubmissions(),
   certificates: memoryCertificates(),
   instructorAgreements: memoryAgreements(),

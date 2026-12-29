@@ -668,6 +668,51 @@ describe("alerts", () => {
     expect(second).toEqual(["ada@example.rw", "bob@example.rw", "cy@example.rw"]);
   });
 
+  it("reaches everyone who matches, in batches, and never mails a person twice", async () => {
+    const { t, make } = await world();
+    const people = [];
+    for (let i = 0; i < 3; i += 1) people.push(await t.learner(`p${String(i)}@example.rw`));
+    const extras = t.internships.internshipExtras;
+    const at = new Date();
+    // More subscribers than one batch (200): real people first, then filler ids with no account.
+    for (const userId of [
+      ...people.map((p) => p.id),
+      ...Array.from({ length: 450 }, (_, i) => `zz-${String(i).padStart(4, "0")}`),
+    ])
+      await extras.alerts.upsert({
+        userId,
+        departments: [],
+        modes: [],
+        keywords: "",
+        active: true,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+    const posting = await make({ title: "Web intern" });
+    expect(await extras.alertDeliveries.pendingCount()).toBe(453 - 200);
+    const svc = createExtrasService({
+      postings: t.internships.internshipPostings,
+      applications: t.internships.internshipApplications,
+      placements: t.internships.internshipPlacements,
+      users: t.users,
+      extras,
+      audit: t.audit,
+      mailer: t.mailer,
+      maxOpenApplications: 5,
+    });
+    await svc.flushAlerts();
+    await svc.flushAlerts();
+    await svc.notifyAlerts((await t.internships.internshipPostings.findById(posting.id))!);
+    expect(await extras.alertDeliveries.pendingCount()).toBe(0);
+    expect(
+      t.mailer.sent
+        .filter((m) => m.kind === "alert")
+        .map((m) => m.to)
+        .sort(),
+    ).toEqual(["p0@example.rw", "p1@example.rw", "p2@example.rw"]);
+  });
+
   it("match keywords, sends only on first publication, and can be turned off or deleted", async () => {
     const { t, admin, make } = await world();
     const ada = await t.learner("ada@example.rw");
@@ -1132,7 +1177,7 @@ describe("privacy of the new data", () => {
       active: true,
     });
     const removed = await t.internships.internshipExtras.removeAllForUser(ada.id);
-    expect(removed).toEqual({ profile: 1, drafts: 1, saves: 1, alerts: 1 });
+    expect(removed).toEqual({ profile: 1, drafts: 1, saves: 1, alerts: 1, alertDeliveries: 0 });
     expect(t.internships.internshipExtras.profileRows).toHaveLength(0);
   });
 });

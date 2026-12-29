@@ -89,8 +89,22 @@ export interface InterviewDetails {
   note?: string | undefined;
 }
 
+export interface Criterion {
+  id: string;
+  label: string;
+}
+
+/** One reviewer's scores for one application. Staff-only. */
+export interface Scorecard {
+  by: string;
+  at: Date;
+  scores: { criterionId: string; score: number }[];
+}
+
 export interface Posting {
   id: string;
+  /** What every reviewer of this posting scores, 1 to 5. */
+  criteria?: Criterion[] | undefined;
   slug: string;
   title: string;
   department: Department;
@@ -179,6 +193,14 @@ export interface Application {
   interview?: InterviewDetails | undefined;
   agreementAcceptedAt?: Date | undefined;
   agreementVersion?: string | undefined;
+  /** The applicant wrote last and nobody has answered. */
+  awaitingReply?: boolean | undefined;
+  /** Staff-only selection data (Sprint 22). */
+  reviewerIds?: string[] | undefined;
+  tags?: string[] | undefined;
+  scorecards?: Scorecard[] | undefined;
+  /** Average of all scorecards, kept for sorting. */
+  score?: number | undefined;
   createdAt: Date;
   updatedAt: Date;
 }

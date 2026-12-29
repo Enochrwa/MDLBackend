@@ -206,6 +206,7 @@ export const enrolmentSchema = new Schema(
 enrolmentSchema.index({ userId: 1, courseId: 1 }, { unique: true });
 enrolmentSchema.index({ userId: 1, lastActivityAt: -1 });
 enrolmentSchema.index({ courseId: 1, status: 1 });
+enrolmentSchema.index({ lastActivityAt: -1 });
 
 export const progressSchema = new Schema(
   {

@@ -1,3 +1,4 @@
+import type { ThreadMessage, ThreadRepository } from "../modules/internships/internships.thread.js";
 import { paginate } from "../core/page.js";
 import type {
   ExtrasRepositories,
@@ -28,6 +29,7 @@ const nextId = (prefix: string): string => `${prefix}${String((counter += 1)).pa
 const newest = <T extends { createdAt: Date }>(a: T, b: T): number =>
   b.createdAt.getTime() - a.createdAt.getTime();
 
+import { averageScore } from "../modules/internships/internships.selection.js";
 export function memoryPostings(): PostingRepository & { all: Posting[] } {
   const all: Posting[] = [];
   return {
@@ -96,6 +98,16 @@ export function memoryApplications(): ApplicationRepository & { all: Application
         .filter((a) => query.postingId === undefined || a.postingId === query.postingId)
         .filter((a) => query.status === undefined || a.status === query.status)
         .filter((a) => query.userId === undefined || a.userId === query.userId)
+        .filter((a) => query.userIds === undefined || query.userIds.includes(a.userId))
+        .filter((a) => !query.awaiting || a.awaitingReply === true)
+        .filter((a) => query.tag === undefined || (a.tags ?? []).includes(query.tag))
+        .filter((a) =>
+          query.reviewer === undefined
+            ? true
+            : query.reviewer === "none"
+              ? (a.reviewerIds ?? []).length === 0
+              : (a.reviewerIds ?? []).includes(query.reviewer),
+        )
         .filter(
           (a) =>
             query.createdBefore === undefined ||
@@ -103,6 +115,9 @@ export function memoryApplications(): ApplicationRepository & { all: Application
         )
         .sort((a, b) => {
           if (query.sort === "oldest") return a.createdAt.getTime() - b.createdAt.getTime();
+          if (query.sort === "score") {
+            return (b.score ?? 0) - (a.score ?? 0) || a.createdAt.getTime() - b.createdAt.getTime();
+          }
           if (query.sort === "match") {
             return (
               (b.matchPercent ?? -1) - (a.matchPercent ?? -1) ||
@@ -131,6 +146,20 @@ export function memoryApplications(): ApplicationRepository & { all: Application
         all.filter((a) => a.status === "submitted" && a.createdAt.getTime() < before.getTime())
           .length,
       ),
+    setSelection(id, patch, now) {
+      const a = all.find((x) => x.id === id);
+      if (a === undefined) return Promise.resolve(null);
+      Object.assign(a, patch, { updatedAt: now });
+      return Promise.resolve(a);
+    },
+    setScorecard(id, card, now) {
+      const a = all.find((x) => x.id === id);
+      if (a === undefined) return Promise.resolve(null);
+      a.scorecards = [...(a.scorecards ?? []).filter((c) => c.by !== card.by), card];
+      a.score = averageScore(a.scorecards);
+      a.updatedAt = now;
+      return Promise.resolve(a);
+    },
     setInterview(id, interview, now) {
       const a = all.find((x) => x.id === id);
       if (a === undefined) return Promise.resolve(null);
@@ -153,6 +182,7 @@ export function memoryApplications(): ApplicationRepository & { all: Application
     patch(id, patch, now) {
       const a = all.find((x) => x.id === id);
       if (a === undefined) return Promise.resolve(null);
+      if (patch.awaitingReply !== undefined) a.awaitingReply = patch.awaitingReply;
       if (patch.guardianVerified !== undefined && a.guardian !== undefined) {
         a.guardian = {
           ...a.guardian,
@@ -285,6 +315,15 @@ export function memoryExtras(): ExtrasRepositories & {
     }
     return n;
   };
+  const deliveries: {
+    id: string;
+    postingId: string;
+    userId: string;
+    tries: number;
+    status: string;
+    notBefore: Date;
+  }[] = [];
+  let sequence = 0;
   return {
     profileRows,
     draftRows,
@@ -365,7 +404,50 @@ export function memoryExtras(): ExtrasRepositories & {
         return Promise.resolve(alert);
       },
       remove: (userId) => Promise.resolve(drop(alertRows, (a) => a.userId !== userId) > 0),
-      listActive: (limit) => Promise.resolve(alertRows.filter((a) => a.active).slice(0, limit)),
+      listActive: (limit, afterUserId) =>
+        Promise.resolve(
+          alertRows
+            .filter((a) => a.active && (afterUserId === undefined || a.userId > afterUserId))
+            .sort((a, b) => (a.userId < b.userId ? -1 : 1))
+            .slice(0, limit),
+        ),
+    },
+    alertDeliveries: {
+      enqueue(postingId, userIds, now) {
+        for (const userId of userIds)
+          if (!deliveries.some((d) => d.postingId === postingId && d.userId === userId))
+            deliveries.push({
+              id: `d${String((sequence += 1))}`,
+              postingId,
+              userId,
+              tries: 0,
+              status: "pending",
+              notBefore: now,
+            });
+        return Promise.resolve();
+      },
+      claim(now) {
+        const row = deliveries.find((d) => d.status === "pending" && d.notBefore <= now);
+        if (row === undefined) return Promise.resolve(null);
+        row.status = "sending";
+        const { id, postingId, userId, tries } = row;
+        return Promise.resolve({ id, postingId, userId, tries });
+      },
+      finish(id, outcome) {
+        const row = deliveries.find((d) => d.id === id);
+        if (row !== undefined) row.status = outcome;
+        return Promise.resolve();
+      },
+      retry(id, notBefore) {
+        const row = deliveries.find((d) => d.id === id);
+        if (row !== undefined) {
+          row.tries += 1;
+          row.status = notBefore === null ? "failed" : "pending";
+          if (notBefore !== null) row.notBefore = notBefore;
+        }
+        return Promise.resolve();
+      },
+      pendingCount: () => Promise.resolve(deliveries.filter((d) => d.status === "pending").length),
     },
     removeAllForUser(userId) {
       return Promise.resolve({
@@ -373,6 +455,7 @@ export function memoryExtras(): ExtrasRepositories & {
         drafts: drop(draftRows, (d) => d.userId !== userId),
         saves: drop(saveRows, (s) => s.userId !== userId),
         alerts: drop(alertRows, (a) => a.userId !== userId),
+        alertDeliveries: drop(deliveries, (d) => d.userId !== userId),
       });
     },
   };
@@ -385,5 +468,47 @@ export function memoryInternshipDeps() {
     internshipPostings: memoryPostings(),
     internshipApplications: memoryApplications(),
     internshipPlacements: memoryPlacements(),
+    internshipThread: memoryThread(),
+  };
+}
+
+export function memoryThread(): ThreadRepository {
+  let messages: ThreadMessage[] = [];
+  const cvs = new Map<string, { userId: string; data: Buffer; uploadedAt: Date }>();
+  const info = (c: { data: Buffer; uploadedAt: Date }) => ({
+    size: c.data.length,
+    uploadedAt: c.uploadedAt,
+  });
+  return {
+    list: (id) => Promise.resolve(messages.filter((m) => m.applicationId === id)),
+    add(message) {
+      const row = { ...message, id: `msg${String(messages.length + 1)}` };
+      messages.push(row);
+      return Promise.resolve(row);
+    },
+    cvInfo: (id) => {
+      const c = cvs.get(id);
+      return Promise.resolve(c === undefined ? null : info(c));
+    },
+    cvData: (id) => Promise.resolve(cvs.get(id)?.data ?? null),
+    putCv(id, userId, data, uploadedAt) {
+      cvs.set(id, { userId, data, uploadedAt });
+      return Promise.resolve();
+    },
+    removeCv(id) {
+      cvs.delete(id);
+      return Promise.resolve();
+    },
+    exportFor: (userId) =>
+      Promise.resolve({
+        messages: messages.filter((m) => m.userId === userId),
+        cvs: [...cvs.values()].filter((c) => c.userId === userId).map(info),
+      }),
+    removeForUser(userId) {
+      const before = messages.length + cvs.size;
+      messages = messages.filter((m) => m.userId !== userId);
+      for (const [id, c] of cvs) if (c.userId === userId) cvs.delete(id);
+      return Promise.resolve(before - messages.length - cvs.size);
+    },
   };
 }

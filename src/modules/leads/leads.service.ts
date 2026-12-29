@@ -15,6 +15,9 @@ interface Deps {
   repository: LeadRepository;
   retentionDays: number;
   now?: () => Date;
+  /** Mails the fixed acknowledgement, within its limits (leads.ack.ts). */
+  acknowledge?: (email: string) => Promise<void>;
+  onProblem?: (err: unknown) => void;
 }
 
 /** Fields that exist only for some kinds of lead. Exhaustive: adding a kind is a compile error here. */
@@ -32,6 +35,8 @@ function kindFields(input: LeadInput): Partial<NewLead> {
         timeline: input.timeline,
         message: input.message,
       };
+    case "career_application":
+      return { interest: input.interest, message: input.message };
     case "partner_inquiry":
       return { partnerType: input.partnerType, message: input.message };
     case "course_interest":
@@ -45,7 +50,13 @@ function kindFields(input: LeadInput): Partial<NewLead> {
   }
 }
 
-export function createLeadService({ repository, retentionDays, now = () => new Date() }: Deps) {
+export function createLeadService({
+  repository,
+  retentionDays,
+  now = () => new Date(),
+  acknowledge,
+  onProblem,
+}: Deps) {
   const service: LeadService = {
     async submit(input) {
       if (input.website !== undefined && input.website.length > 0) return; // honeypot
@@ -63,6 +74,8 @@ export function createLeadService({ repository, retentionDays, now = () => new D
         consent: { privacyNoticeVersion: input.privacyNoticeVersion, acceptedAt },
         retainUntil,
       });
+      // Not awaited: the answer and its timing are the same whether or not a mail goes out.
+      void acknowledge?.(input.email).catch((err: unknown) => onProblem?.(err));
     },
   };
   return service;

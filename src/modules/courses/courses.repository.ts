@@ -62,6 +62,8 @@ export interface EnrolmentListQuery extends PageRequest {
   userId?: string | undefined;
   status?: Enrolment["status"] | undefined;
   accessState?: "locked" | "unlocked" | undefined;
+  /** A search: keep enrolments of any of these people, or of any of these courses. */
+  match?: { userIds: string[]; courseIds: string[] } | undefined;
 }
 
 export interface EnrolmentStats {

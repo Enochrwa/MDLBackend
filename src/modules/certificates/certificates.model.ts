@@ -20,5 +20,7 @@ export const certificateSchema = new Schema(
 certificateSchema.index({ publicId: 1 }, { unique: true });
 certificateSchema.index({ userId: 1, courseId: 1 }, { unique: true });
 certificateSchema.index({ issuedAt: -1 });
+certificateSchema.index({ learnerName: 1 });
+certificateSchema.index({ courseTitle: 1 });
 
 export const CertificateModel = model("Certificate", certificateSchema);

@@ -1,14 +1,21 @@
+import { LessonFeedbackModel } from "../lessonFeedback/lessonFeedback.model.js";
+import { createMongoThreadRepository } from "../internships/internships.thread.mongo.js";
 import type { AvatarRepository } from "../users/avatar.js";
 import { AvatarModel, createMongoAvatars } from "../users/avatar.mongo.js";
 import { Types, trusted } from "mongoose";
 import { EntitlementModel, RedemptionModel } from "../access/access.model.js";
 import { AuthTokenModel } from "../auth/authTokens.js";
 import { createMongoFeedbackRepository } from "../feedback/feedback.mongo.js";
+import { NoticeModel } from "../notices/notices.model.js";
 import { createMongoPilotInviteRepository } from "../pilot/pilot.mongo.js";
 import { createMongoExtras } from "../internships/internships.extras.mongo.js";
 import { OAuthIdentityModel } from "../oauth/oauth.model.js";
 import { ApplicationModel, PlacementModel } from "../internships/internships.model.js";
-import { QuizAttemptModel, SubmissionModel } from "../assessments/assessments.model.js";
+import {
+  QuizAttemptModel,
+  QuizGrantModel,
+  SubmissionModel,
+} from "../assessments/assessments.model.js";
 import { createMongoMembershipRepository } from "../organisations/organisations.mongo.js";
 import { CertificateModel } from "../certificates/certificates.model.js";
 import { AgreementModel } from "../instructors/instructors.model.js";
@@ -32,6 +39,7 @@ import type { PurgeCounts, PurgeStore } from "./purge.js";
  *  - referral events: the funnel log stays for statistics, but the person's id is removed.
  *  - referral rows where they were the referrer: kept (they hold the invitee's data, not theirs); the
  *    referrer id is an opaque id that no longer resolves to anyone.
+ *  - in-app notices (Sprint 18): deleted. They also expire by themselves after 90 days.
  *  - feedback messages: deleted. Pilot invitations: kept as "used" (the cohort count) but the account link is removed.
  *  - organisation memberships (Sprint 9): deleted, including the person's sharing choice. Invitations nobody has
  *    answered are not tied to an account and expire on their own. Staff ids on projects, case studies and
@@ -75,9 +83,14 @@ export function createMongoPurgeStore(
       counts["enrolments"] = (await EnrolmentModel.deleteMany({ userId: id })).deletedCount;
       counts["lessonProgress"] = (await ProgressModel.deleteMany({ userId: id })).deletedCount;
       counts["quizAttempts"] = (await QuizAttemptModel.deleteMany({ userId: id })).deletedCount;
+      counts["lessonFeedback"] = (
+        await LessonFeedbackModel.deleteMany({ userId: id })
+      ).deletedCount;
+      counts["quizGrants"] = (await QuizGrantModel.deleteMany({ userId: id })).deletedCount;
       counts["assignmentSubmissions"] = (
         await SubmissionModel.deleteMany({ userId: id })
       ).deletedCount;
+      counts["notices"] = (await NoticeModel.deleteMany({ userId: id })).deletedCount;
       counts["certificates"] = (await CertificateModel.deleteMany({ userId: id })).deletedCount;
       counts["instructorAgreements"] = (
         await AgreementModel.deleteMany({ userId: id })
@@ -87,6 +100,8 @@ export function createMongoPurgeStore(
       counts["internshipApplications"] = (
         await ApplicationModel.deleteMany({ userId: id })
       ).deletedCount;
+      counts["internshipMessagesAndCvs"] =
+        await createMongoThreadRepository().removeForUser(userId);
       counts["internshipPlacements"] = (
         await PlacementModel.deleteMany({ userId: id })
       ).deletedCount;

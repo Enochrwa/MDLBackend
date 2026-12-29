@@ -47,6 +47,7 @@ const toPosting = (d: any): Posting => ({
   whoCanApply: d.whoCanApply ?? [],
   perks: d.perks ?? [],
   startsOn: d.startsOn ?? undefined,
+  criteria: (d.criteria ?? []).map((c: any) => ({ id: c.id, label: c.label })),
   screeningQuestions: (d.screeningQuestions ?? []).map((q: any) => ({
     id: q.id,
     label: q.label,
@@ -72,6 +73,15 @@ const toApplication = (d: any): Application => ({
   links: d.links ?? [],
   availableFrom: d.availableFrom ?? undefined,
   under18: d.under18,
+  awaitingReply: d.awaitingReply === true,
+  reviewerIds: (d.reviewerIds ?? []).map(id),
+  tags: [...(d.tags ?? [])],
+  scorecards: (d.scorecards ?? []).map((c: any) => ({
+    by: id(c.by),
+    at: c.at,
+    scores: (c.scores ?? []).map((s: any) => ({ criterionId: s.criterionId, score: s.score })),
+  })),
+  score: d.score ?? undefined,
   guardian:
     d.guardian === null || d.guardian === undefined
       ? undefined
@@ -309,6 +319,16 @@ export function createMongoApplicationRepository(): ApplicationRepository {
         filter["userId"] = oid(query.userId);
       }
       if (query.status !== undefined) filter["status"] = query.status;
+      if (query.awaiting) filter["awaitingReply"] = true;
+      if (query.tag !== undefined) filter["tags"] = query.tag;
+      if (query.reviewer === "none") filter["reviewerIds.0"] = trusted({ $exists: false });
+      else if (query.reviewer !== undefined) {
+        if (!valid(query.reviewer))
+          return { items: [], total: 0, page: query.page, pageSize: query.pageSize };
+        filter["reviewerIds"] = oid(query.reviewer);
+      }
+      if (query.userIds !== undefined)
+        filter["$and"] = [{ userId: trusted({ $in: query.userIds.filter(valid).map(oid) }) }];
       if (query.createdBefore !== undefined)
         filter["createdAt"] = trusted({ $lt: query.createdBefore });
       const order: Record<string, 1 | -1> =
@@ -316,7 +336,9 @@ export function createMongoApplicationRepository(): ApplicationRepository {
           ? { createdAt: 1 }
           : query.sort === "match"
             ? { matchPercent: -1, createdAt: 1 }
-            : { createdAt: -1 };
+            : query.sort === "score"
+              ? { score: -1, createdAt: 1 }
+              : { createdAt: -1 };
       const [rows, total] = await Promise.all([
         ApplicationModel.find(filter)
           .sort(order)
@@ -343,12 +365,71 @@ export function createMongoApplicationRepository(): ApplicationRepository {
       ).lean();
       return d === null ? null : toApplication(d);
     },
+    async setSelection(appId, patch, now) {
+      if (!valid(appId)) return null;
+      const set: Record<string, unknown> = { updatedAt: now };
+      if (patch.reviewerIds !== undefined) set["reviewerIds"] = patch.reviewerIds.map(oid);
+      if (patch.tags !== undefined) set["tags"] = patch.tags;
+      const d = await ApplicationModel.findOneAndUpdate(
+        { _id: oid(appId) },
+        { $set: set },
+        { returnDocument: "after" },
+      ).lean();
+      return d === null ? null : toApplication(d);
+    },
+    async setScorecard(appId, card, now) {
+      if (!valid(appId)) return null;
+      const by = oid(card.by);
+      // One pipeline update, so the card and the average change together even when two people save at once.
+      const d = await ApplicationModel.findOneAndUpdate(
+        { _id: oid(appId) },
+        [
+          {
+            $set: {
+              scorecards: {
+                $concatArrays: [
+                  {
+                    $filter: {
+                      input: { $ifNull: ["$scorecards", []] },
+                      cond: { $ne: ["$$this.by", by] },
+                    },
+                  },
+                  [{ $literal: { ...card, by } }],
+                ],
+              },
+              updatedAt: now,
+            },
+          },
+          {
+            $set: {
+              score: {
+                $round: [
+                  {
+                    $avg: {
+                      $reduce: {
+                        input: "$scorecards.scores.score",
+                        initialValue: [],
+                        in: { $concatArrays: ["$$value", "$$this"] },
+                      },
+                    },
+                  },
+                  1,
+                ],
+              },
+            },
+          },
+        ],
+        { returnDocument: "after", updatePipeline: true },
+      ).lean();
+      return d === null ? null : toApplication(d);
+    },
     async patch(appId, patch, now) {
       if (!valid(appId)) return null;
       const set: Record<string, unknown> = { updatedAt: now };
       const filter: Record<string, unknown> = { _id: oid(appId) };
       if (patch.messageToApplicant !== undefined)
         set["messageToApplicant"] = patch.messageToApplicant;
+      if (patch.awaitingReply !== undefined) set["awaitingReply"] = patch.awaitingReply;
       if (patch.guardianVerified !== undefined) {
         set["guardian.verifiedAt"] = patch.guardianVerified.at;
         set["guardian.verifiedBy"] = oid(patch.guardianVerified.by);

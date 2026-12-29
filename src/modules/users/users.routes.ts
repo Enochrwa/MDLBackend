@@ -33,6 +33,8 @@ const notificationsSchema = z
     email: z.boolean().optional(),
     inApp: z.boolean().optional(),
     push: z.boolean().optional(),
+    leadDigest: z.boolean().optional(),
+    reviewDigest: z.boolean().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, "Nothing to change.");
 

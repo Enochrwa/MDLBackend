@@ -46,6 +46,18 @@ const postingSchema = new Schema(
     whoCanApply: { type: [String], default: [] },
     perks: { type: [String], default: [] },
     startsOn: { type: Date },
+    criteria: {
+      type: [
+        new Schema(
+          {
+            id: { type: String, required: true, maxlength: 30 },
+            label: { type: String, required: true, maxlength: 80 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     screeningQuestions: { type: [screeningQuestionSchema], default: [] },
     supervisorIds: { type: [Schema.Types.ObjectId], default: [] },
     status: { type: String, enum: POSTING_STATUSES, required: true },
@@ -138,6 +150,29 @@ const applicationSchema = new Schema(
     matchPercent: { type: Number, min: 0, max: 100 },
     interview: { type: interviewSchema },
     agreementAcceptedAt: { type: Date },
+    awaitingReply: { type: Boolean },
+    reviewerIds: { type: [Schema.Types.ObjectId], default: undefined },
+    tags: { type: [{ type: String, maxlength: 30 }], default: undefined },
+    scorecards: {
+      type: [
+        new Schema(
+          {
+            by: { type: Schema.Types.ObjectId, required: true },
+            at: { type: Date, required: true },
+            scores: [
+              {
+                _id: false,
+                criterionId: { type: String, required: true, maxlength: 30 },
+                score: { type: Number, required: true, min: 1, max: 5 },
+              },
+            ],
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    score: { type: Number, min: 1, max: 5 },
     agreementVersion: { type: String, maxlength: 40 },
   },
   OPTS,
@@ -147,6 +182,8 @@ applicationSchema.index({ postingId: 1, userId: 1 }, { unique: true });
 applicationSchema.index({ userId: 1, createdAt: -1 });
 applicationSchema.index({ status: 1, createdAt: -1 });
 applicationSchema.index({ postingId: 1, status: 1 });
+applicationSchema.index({ reviewerIds: 1, status: 1 });
+applicationSchema.index({ tags: 1 });
 export const ApplicationModel = model("InternshipApplication", applicationSchema);
 
 const feedbackSchema = new Schema(

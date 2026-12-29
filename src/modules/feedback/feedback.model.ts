@@ -17,4 +17,5 @@ const feedbackSchema = new Schema(
 );
 feedbackSchema.index({ status: 1, createdAt: -1 });
 feedbackSchema.index({ userId: 1, createdAt: -1 });
+feedbackSchema.index({ path: 1 });
 export const FeedbackModel = model("Feedback", feedbackSchema);

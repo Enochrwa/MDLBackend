@@ -364,6 +364,19 @@ export function createMongoUserRepository(): UserRepository {
       ]);
       return { items: docs.map((d) => toUser(d as unknown as UserDoc)), total, page, pageSize };
     },
+    async findIdsByPrefix(prefix, { email, limit }) {
+      const safe = escapeRegex(prefix);
+      const or: Record<string, unknown>[] = [
+        { displayName: trusted({ $regex: `^${safe}`, $options: "i" }) },
+      ];
+      // Addresses are stored in lower case, so this one can use the index without the "i" flag.
+      if (email) or.push({ email: trusted({ $regex: `^${escapeRegex(prefix.toLowerCase())}` }) });
+      const docs = await UserModel.find({ $or: or } as never)
+        .select({ _id: 1 })
+        .limit(limit)
+        .lean();
+      return docs.map((d) => String(d._id));
+    },
     async setRoles(id, roles) {
       await UserModel.updateOne({ _id: id }, { $set: { roles } });
     },

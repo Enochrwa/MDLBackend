@@ -4,6 +4,7 @@ import type { Page, PageRequest } from "../../core/page.js";
 import { LeadModel } from "./leads.model.js";
 import type { BeyondCompetence, Lead, LeadNote, LeadPriority, LeadStatus } from "./leads.model.js";
 import type { LeadKind } from "./leads.schema.js";
+import { replyCutoff } from "./leads.times.js";
 
 export interface LeadListQuery extends PageRequest {
   q?: string | undefined;
@@ -16,6 +17,8 @@ export interface LeadListQuery extends PageRequest {
   to?: Date | undefined;
   /** Only leads whose follow-up date has passed and that are still open. */
   overdue?: boolean | undefined;
+  /** Only new leads that have waited longer than the reply promise (docs/20). */
+  waiting?: boolean | undefined;
   now?: Date | undefined;
   sort?: "newest" | "oldest" | "followUp" | undefined;
 }
@@ -48,6 +51,10 @@ export interface LeadAdminRepository {
   countByKind(): Promise<Record<string, number>>;
   byDay(since: Date): Promise<{ day: string; count: number }[]>;
   overdueCount(now: Date): Promise<number>;
+  /** New leads that have waited longer than the reply promise. */
+  waitingCount(now: Date): Promise<number>;
+  /** Leads received from `from` up to but not including `to`, by kind. Spam is left out. */
+  countNewByKind(from: Date, to: Date): Promise<Record<string, number>>;
   /** For CSV export: capped so one click cannot dump the database. */
   exportRows(query: Omit<LeadListQuery, "page" | "pageSize">, limit: number): Promise<Lead[]>;
 }
@@ -108,7 +115,17 @@ function toLead(d: LeadDoc): Lead {
 
 function filterOf(q: Omit<LeadListQuery, "page" | "pageSize">): Record<string, unknown> {
   const f: Record<string, unknown> = {};
-  if (q.kind) f["kind"] = q.kind;
+  // Careers enquiries sent before Sprint 22 were stored as contact messages with this first line.
+  if (q.kind === "career_application") {
+    f["$and"] = [
+      {
+        $or: [
+          { kind: "career_application" },
+          { kind: "contact", message: trusted({ $regex: "^Career interest:" }) },
+        ],
+      },
+    ];
+  } else if (q.kind) f["kind"] = q.kind;
   if (q.status) f["status"] = q.status;
   if (q.priority) f["priority"] = q.priority;
   if (q.tag) f["tags"] = q.tag;
@@ -122,6 +139,14 @@ function filterOf(q: Omit<LeadListQuery, "page" | "pageSize">): Record<string, u
   if (q.overdue) {
     f["followUpAt"] = trusted({ $lte: q.now ?? new Date() });
     f["status"] = trusted({ $in: ["new", "contacted", "qualified"] });
+  }
+  if (q.waiting) {
+    // In $and, so it narrows whatever status and dates were also asked for instead of replacing them.
+    f["$and"] = [
+      ...((f["$and"] as unknown[] | undefined) ?? []),
+      { status: "new" },
+      { createdAt: trusted({ $lte: replyCutoff(q.now ?? new Date()) }) },
+    ];
   }
   if (q.q?.trim()) {
     const safe = escapeRegex(q.q.trim());
@@ -278,6 +303,18 @@ export function createMongoLeadAdminRepository(): LeadAdminRepository {
         followUpAt: trusted({ $lte: now }),
         status: trusted({ $in: ["new", "contacted", "qualified"] }),
       } as never),
+    waitingCount: (now) =>
+      LeadModel.countDocuments({
+        status: "new",
+        createdAt: trusted({ $lte: replyCutoff(now) }),
+      } as never),
+    async countNewByKind(from, to) {
+      const rows = await LeadModel.aggregate<{ _id: string; n: number }>([
+        { $match: { createdAt: { $gte: from, $lt: to }, status: { $ne: "spam" } } },
+        { $group: { _id: "$kind", n: { $sum: 1 } } },
+      ]);
+      return Object.fromEntries(rows.map((r) => [r._id, r.n]));
+    },
     async exportRows(query, limit) {
       const docs = await LeadModel.find(trusted(filterOf(query)) as never)
         .sort(sortOf(query.sort))

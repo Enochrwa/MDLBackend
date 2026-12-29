@@ -52,3 +52,28 @@ export class AttemptConflictError extends Error {
 
 export const MAX_SUBMISSION_TEXT = 5000;
 export const MAX_FEEDBACK = 1000;
+
+/** One extra try given by staff after a learner used every attempt. Attempts themselves are never deleted. */
+export interface QuizGrant {
+  id: string;
+  userId: string;
+  courseId: string;
+  lessonId: string;
+  /** 1 for the first extra try on this quiz, 2 for the next. Unique per learner and lesson. */
+  grantNumber: number;
+  reason: string;
+  grantedBy: string;
+  grantedAt: Date;
+  /** The learner has already seen the answers, so the extra try opens a day later. */
+  opensAt: Date;
+}
+
+/** A learner who has attempted a quiz without passing it. */
+export interface FailedQuiz {
+  userId: string;
+  courseId: string;
+  lessonId: string;
+  used: number;
+  bestScorePercent: number;
+  lastAt: Date;
+}

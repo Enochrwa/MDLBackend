@@ -50,6 +50,11 @@ export interface Mailer {
     postingTitle: string,
     kind: InternshipMail,
   ): Promise<void>;
+  /** "We got your enquiry" (Sprint 19). Fixed text: the address typed into the form is the only input. */
+  sendLeadReceived(to: string): Promise<void>;
+  /** Daily digest to staff: how many new enquiries of each kind, and a link to the console. */
+  sendLeadDigest(to: string, counts: Record<string, number>): Promise<void>;
+  sendReviewReminder(to: string, counts: { mine: number; unassigned: number }): Promise<void>;
   /**
    * Fixed-text mail for client delivery and organisation training (Sprint 9). `subject` is the one staff-entered
    * name the text mentions (a project title or an organisation name); `path` is a site path such as
@@ -64,7 +69,13 @@ export interface Mailer {
 }
 
 export type DeliveryMail =
-  "lead_declined" | "satisfaction_request" | "review_due" | "organisation_invite";
+  | "lead_declined"
+  | "satisfaction_request"
+  | "review_due"
+  | "organisation_invite"
+  | "assignment_accepted"
+  | "assignment_revision"
+  | "quiz_reopened";
 
 export type SecurityNotice =
   | "password_changed"
@@ -83,7 +94,7 @@ export type SecurityNotice =
 
 /** Programme updates an applicant receives. The text is fixed, so nothing a reviewer types is ever emailed. */
 export type InternshipMail =
-  "received" | "shortlisted" | "interview" | "offered" | "rejected" | "placed";
+  "received" | "shortlisted" | "interview" | "offered" | "rejected" | "placed" | "message";
 
 export function createLogMailer(logger: Logger, webBaseUrl: string, production: boolean): Mailer {
   const emit = (kind: string, path?: string, devOnlyCode?: string): Promise<void> => {
@@ -117,6 +128,9 @@ export function createLogMailer(logger: Logger, webBaseUrl: string, production: 
       emit(`internship_reminder_${kind}`, `/internships/${slug}`),
     sendInternshipUpdate: (_to, _name, _title, kind) =>
       emit(`internship_${kind}`, "/account/internships"),
+    sendLeadReceived: () => emit("lead_received"),
+    sendLeadDigest: () => emit("lead_digest", "/admin/leads"),
+    sendReviewReminder: () => emit("review_reminder", "/admin/internships/applications"),
     sendDelivery: (_to, _name, kind, opts) => emit(`delivery_${kind}`, opts?.path),
   };
 }

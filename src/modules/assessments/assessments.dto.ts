@@ -1,5 +1,5 @@
 import { mayRevealAnswers } from "./assessments.rules.js";
-import type { AssignmentSubmission, QuizAttempt } from "./assessments.types.js";
+import type { AssignmentSubmission, QuizAttempt, QuizGrant } from "./assessments.types.js";
 import type { AssignmentSpec, QuizSpec } from "../courses/courses.types.js";
 
 /**
@@ -44,6 +44,8 @@ export interface AttemptResultDto {
 export interface QuizStateDto {
   attemptsUsed: number;
   attemptsLeft: number;
+  /** Set while an extra try has been granted but is not open yet. */
+  retryOpensAt?: string;
   passed: boolean;
   bestScorePercent?: number;
   last?: AttemptResultDto;
@@ -59,7 +61,16 @@ export const toAttemptResult = (a: QuizAttempt): AttemptResultDto => ({
   incorrectQuestionIds: a.incorrectQuestionIds,
 });
 
-export function toQuizState(quiz: QuizSpec, attempts: QuizAttempt[]): QuizStateDto {
+export function toQuizState(
+  quiz: QuizSpec,
+  attempts: QuizAttempt[],
+  grants: QuizGrant[] = [],
+  now: Date = new Date(),
+): QuizStateDto {
+  const max = quiz.maxAttempts + grants.length;
+  // The grant that the next attempt would use, if it is one beyond the quiz's own limit.
+  const next =
+    attempts.length >= quiz.maxAttempts ? grants[attempts.length - quiz.maxAttempts] : undefined;
   const passed = attempts.some((a) => a.passed);
   const last = attempts.at(-1);
   const best = attempts.reduce<number | undefined>(
@@ -68,11 +79,14 @@ export function toQuizState(quiz: QuizSpec, attempts: QuizAttempt[]): QuizStateD
   );
   return {
     attemptsUsed: attempts.length,
-    attemptsLeft: Math.max(0, quiz.maxAttempts - attempts.length),
+    attemptsLeft: Math.max(0, max - attempts.length),
+    ...(!passed && next !== undefined && next.opensAt > now
+      ? { retryOpensAt: next.opensAt.toISOString() }
+      : {}),
     passed,
     ...(best === undefined ? {} : { bestScorePercent: best }),
     ...(last === undefined ? {} : { last: toAttemptResult(last) }),
-    ...(mayRevealAnswers(passed, attempts.length, quiz.maxAttempts)
+    ...(mayRevealAnswers(passed, attempts.length, max)
       ? {
           review: quiz.questions.map((q) => ({
             questionId: q.id,

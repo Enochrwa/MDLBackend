@@ -198,6 +198,19 @@ export function memoryUsers(): UserRepository & { all: Map<string, User> } {
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
       return Promise.resolve(paginate(rows, { page, pageSize }));
     },
+    findIdsByPrefix(prefix, { email, limit }) {
+      const needle = prefix.toLowerCase();
+      return Promise.resolve(
+        [...all.values()]
+          .filter(
+            (u) =>
+              u.displayName.toLowerCase().startsWith(needle) ||
+              (email && u.email.startsWith(needle)),
+          )
+          .slice(0, limit)
+          .map((u) => u.id),
+      );
+    },
     setRoles(id, roles) {
       get(id).roles = roles;
       return Promise.resolve();
@@ -369,12 +382,15 @@ export interface SentMail {
     | "verify"
     | "reset"
     | "guardian"
+    | "review_reminder"
     | "existing"
     | "internship"
     | "code"
     | "twostep"
     | "alert"
     | "ops_alert"
+    | "lead_received"
+    | "lead_digest"
     | "reminder"
     | "email_change"
     | "pilot_invite"
@@ -415,6 +431,18 @@ export function memoryMailer(): Mailer & { sent: SentMail[] } {
     },
     sendPilotInvite(to, _name, code) {
       sent.push({ kind: "pilot_invite", to, code });
+      return Promise.resolve();
+    },
+    sendLeadReceived(to) {
+      sent.push({ kind: "lead_received", to });
+      return Promise.resolve();
+    },
+    sendReviewReminder(to: string, counts: { mine: number; unassigned: number }) {
+      sent.push({ kind: "review_reminder", to, detail: JSON.stringify(counts) });
+      return Promise.resolve();
+    },
+    sendLeadDigest(to, counts) {
+      sent.push({ kind: "lead_digest", to, detail: JSON.stringify(counts) });
       return Promise.resolve();
     },
     sendDelivery(to, _name, kind, opts) {
@@ -665,14 +693,15 @@ export function memoryEnrolments(): EnrolmentRepository & { all: Map<string, Enr
       byId(id).access = { state: "locked" };
       return Promise.resolve();
     },
-    list({ courseId, userId, status, accessState, page, pageSize }) {
+    list({ courseId, userId, status, accessState, match, page, pageSize }) {
       const rows = [...all.values()]
         .filter(
           (e) =>
             (!courseId || e.courseId === courseId) &&
             (!userId || e.userId === userId) &&
             (!status || e.status === status) &&
-            (!accessState || e.access.state === accessState),
+            (!accessState || e.access.state === accessState) &&
+            (!match || match.userIds.includes(e.userId) || match.courseIds.includes(e.courseId)),
         )
         .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime());
       return Promise.resolve(paginate(rows, { page, pageSize }));

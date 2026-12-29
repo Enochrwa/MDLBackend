@@ -70,6 +70,8 @@ export interface UserRepository {
   softDelete(id: string, at: Date): Promise<void>;
   /** Staff operations (admin console). */
   list(query: UserListQuery): Promise<Page<User>>;
+  /** Ids of accounts whose display name, or (when `email`) address, starts with `prefix`. At most `limit`. */
+  findIdsByPrefix(prefix: string, opts: { email: boolean; limit: number }): Promise<string[]>;
   setRoles(id: string, roles: Role[]): Promise<void>;
   setSuspended(id: string, at: Date | undefined, reason?: string): Promise<void>;
   setTotp(id: string, totp: TotpState | undefined): Promise<void>;

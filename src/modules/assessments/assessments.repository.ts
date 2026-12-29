@@ -1,7 +1,15 @@
 import type { Page, PageRequest } from "../../core/page.js";
-import type { AssignmentSubmission, QuizAttempt, SubmissionStatus } from "./assessments.types.js";
+import type {
+  AssignmentSubmission,
+  FailedQuiz,
+  QuizAttempt,
+  QuizGrant,
+  SubmissionStatus,
+} from "./assessments.types.js";
 
 export type NewAttempt = Omit<QuizAttempt, "id">;
+
+export const grantKey = (userId: string, lessonId: string): string => `${userId}|${lessonId}`;
 
 export interface QuizAttemptRepository {
   /** Oldest first. */
@@ -15,6 +23,19 @@ export interface QuizAttemptRepository {
    */
   create(input: NewAttempt): Promise<{ attempt: QuizAttempt; replayed: boolean }>;
   /** Used by the account purge. */
+  listGrants(userId: string, lessonId: string): Promise<QuizGrant[]>;
+  listGrantsForUser(userId: string): Promise<QuizGrant[]>;
+  /** Null when this grant number already exists, so a double click gives one extra try. */
+  addGrant(input: Omit<QuizGrant, "id">): Promise<QuizGrant | null>;
+  /**
+   * Every learner and quiz pair with no passing attempt, most recent first (ties by learner then lesson, so
+   * pages do not shuffle). Deliberately not capped: who is locked is decided after this, and a cap here would
+   * hide older locked learners.
+   */
+  listFailed(query: { courseIds?: string[] | undefined }): Promise<FailedQuiz[]>;
+  /** How many extra tries each learner and quiz pair was given, keyed by `grantKey`. */
+  countGrants(query: { courseIds?: string[] | undefined }): Promise<Map<string, number>>;
+  /** Removes attempts and grants. Returns the number of attempts removed. */
   removeAllForUser(userId: string): Promise<number>;
 }
 
@@ -22,6 +43,8 @@ export interface ReviewQueueQuery extends PageRequest {
   /** Only these courses. Undefined means every course (staff with full course rights). */
   courseIds?: string[] | undefined;
   status?: SubmissionStatus | undefined;
+  /** A search: only these learners' work, still within `courseIds`. */
+  userIds?: string[] | undefined;
 }
 
 export interface SubmissionRepository {

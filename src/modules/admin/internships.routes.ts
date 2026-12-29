@@ -1,4 +1,7 @@
 import { Router } from "express";
+import type { Request, Response } from "express";
+import { messageBody, sendCv } from "../internships/internships.thread.js";
+import type { z } from "zod";
 import { AppError } from "../../core/errors.js";
 import {
   adminApplicationDto,
@@ -13,6 +16,10 @@ import {
   idParam,
   interviewSchema,
   noteSchema,
+  organiseSchema,
+  reviewersSchema,
+  scorecardSchema,
+  tagsSchema,
   placeSchema,
   placementQuery,
   postingCreateSchema,
@@ -21,8 +28,11 @@ import {
   reassignSchema,
   transitionSchema,
 } from "../internships/internships.schema.js";
-import type { ApplicationStatus } from "../internships/internships.types.js";
+import type { Application, ApplicationStatus } from "../internships/internships.types.js";
 import { can } from "../auth/permissions.js";
+import { authLocals } from "../auth/auth.middleware.js";
+import type { User } from "../users/users.types.js";
+import { matchPeople } from "./search.js";
 import { actorOf } from "./admin.context.js";
 import type { AdminDeps, StaffGuards } from "./admin.context.js";
 import { toCsv } from "./admin.shared.js";
@@ -35,6 +45,28 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
   async function namesOf(ids: string[]): Promise<Record<string, string>> {
     const users = await Promise.all([...new Set(ids)].map((id) => deps.users.findById(id)));
     return Object.fromEntries(users.filter((u) => u !== null).map((u) => [u.id, u.displayName]));
+  }
+
+  const viewerOf = (res: Response) => {
+    const { user } = authLocals(res);
+    return { id: user.id, canReview: can(user.roles, "internships:review") };
+  };
+
+  /** The same filters for the list and the export, so the file holds what the screen shows. */
+  async function listQuery(input: z.infer<typeof applicationQuery>, staff: User) {
+    const { waitingDays, q, reviewer, ...query } = input;
+    return {
+      ...query,
+      ...(reviewer ? { reviewer: reviewer === "me" ? staff.id : reviewer } : {}),
+      ...(q ? { userIds: await matchPeople(deps.users, q, staff) } : {}),
+      // "Waiting more than N days" only makes sense for applications nobody has opened yet.
+      ...(waitingDays === undefined
+        ? {}
+        : {
+            status: "submitted" as const,
+            createdBefore: new Date(deps.now().getTime() - waitingDays * 86_400_000),
+          }),
+    };
   }
 
   // ---------------------------------------------------------------- overview
@@ -54,6 +86,42 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         available: Math.max(0, r.capacity - r.active),
       })),
     });
+  });
+
+  // ------------------------------------------------- messages and CV (Sprint 21)
+  const applicationOf = async (req: Request) =>
+    (await svc.getApplication(idParam.parse(req.params["id"]))).application;
+  const thread = deps.thread;
+  const at = "/internships/applications/:id";
+  router.get(`${at}/thread`, ...guards.with("internships:read"), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const view = await thread.view(await applicationOf(req), true);
+    // Readers who may not review get no reply box, rather than one that is refused.
+    res.json({
+      ...view,
+      canReply: view.canReply && can(authLocals(res).user.roles, "internships:review"),
+    });
+  });
+  router.post(`${at}/messages`, ...guards.with("internships:review"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const { text } = messageBody.parse(req.body);
+    const application = await applicationOf(req);
+    await thread.fromStaff(application, actor.user.id, text);
+    await actor.record("admin.internship.application.message", {
+      targetType: "application",
+      targetId: application.id,
+    });
+    res.status(201).end();
+  });
+  router.get(`${at}/cv`, ...guards.with("internships:read"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const application = await applicationOf(req);
+    const data = await thread.cv(application);
+    await actor.record("admin.internship.application.cv", {
+      targetType: "application",
+      targetId: application.id,
+    });
+    sendCv(res, application.id, data);
   });
 
   // ---------------------------------------------------------------- postings
@@ -142,17 +210,8 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
 
   // ------------------------------------------------------------ applications
   router.get("/internships/applications", ...guards.with("internships:read"), async (req, res) => {
-    const { waitingDays, ...parsed } = applicationQuery.parse(req.query);
-    const page = await svc.listApplications({
-      ...parsed,
-      // "Waiting more than N days" only makes sense for applications nobody has opened yet.
-      ...(waitingDays === undefined
-        ? {}
-        : {
-            status: "submitted" as const,
-            createdBefore: new Date(deps.now().getTime() - waitingDays * 86_400_000),
-          }),
-    });
+    const query = await listQuery(applicationQuery.parse(req.query), authLocals(res).user);
+    const page = await svc.listApplications(query);
     const [postings, applicants] = await Promise.all([
       Promise.all(
         [...new Set(page.items.map((a) => a.postingId))].map((id) =>
@@ -168,7 +227,12 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
     res.json({
       ...page,
       items: page.items.map((a) =>
-        adminApplicationDto(a, userBy.get(a.userId) ?? null, postingBy.get(a.postingId) ?? null),
+        adminApplicationDto(
+          a,
+          userBy.get(a.userId) ?? null,
+          postingBy.get(a.postingId) ?? null,
+          viewerOf(res),
+        ),
       ),
     });
   });
@@ -182,15 +246,29 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
       if (!can(actor.user.roles, "internships:read")) {
         throw new AppError(403, "FORBIDDEN", "You are not allowed to do that.");
       }
-      const page = await svc.listApplications({
-        page: 1,
-        pageSize: 100,
-        ...applicationQuery.partial().parse(req.query),
-      });
-      const users = await Promise.all(page.items.map((a) => deps.users.findById(a.userId)));
+      const query = await listQuery(applicationQuery.parse(req.query), actor.user);
+      const items: Application[] = [];
+      for (let n = 1; n <= 50; n += 1) {
+        const batch = await svc.listApplications({ ...query, page: n, pageSize: 100 });
+        items.push(...batch.items);
+        if (items.length >= batch.total || batch.items.length === 0) break;
+      }
+      const users = await Promise.all(items.map((a) => deps.users.findById(a.userId)));
+      const reviewerNames = await namesOf(items.flatMap((a) => a.reviewerIds ?? []));
       const csv = toCsv(
-        ["applicationId", "postingId", "name", "email", "status", "under18", "createdAt"],
-        page.items.map((a, i) => [
+        [
+          "applicationId",
+          "postingId",
+          "name",
+          "email",
+          "status",
+          "under18",
+          "createdAt",
+          "tags",
+          "reviewers",
+          "averageScore",
+        ],
+        items.map((a, i) => [
           a.id,
           a.postingId,
           users[i]?.displayName,
@@ -198,11 +276,14 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
           a.status,
           a.under18,
           a.createdAt,
+          (a.tags ?? []).join("; "),
+          (a.reviewerIds ?? []).map((r) => reviewerNames[r] ?? "Unknown").join("; "),
+          a.score,
         ]),
       );
       await actor.record("admin.export", {
         targetType: "internship_applications",
-        detail: `${String(page.items.length)} rows (first page of 100)`,
+        detail: `${String(items.length)} rows`,
       });
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader(
@@ -225,7 +306,7 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         ...application.events.map((e) => e.by).filter((b) => b !== "system"),
       ]);
       res.json({
-        application: adminApplicationDto(application, applicant, posting),
+        application: adminApplicationDto(application, applicant, posting, viewerOf(res)),
         staffNames: staff,
         placement:
           placement === null ? null : adminPlacementDto(placement, { posting, intern: applicant }),
@@ -251,7 +332,78 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         actor.ctx,
       );
       const { applicant, posting } = await svc.getApplication(updated.id);
-      res.json({ application: adminApplicationDto(updated, applicant, posting) });
+      res.json({ application: adminApplicationDto(updated, applicant, posting, viewerOf(res)) });
+    },
+  );
+
+  // ------------------------------------------------- selection round (Sprint 22)
+  router.get("/internships/reviewers", ...guards.with("internships:read"), async (_req, res) => {
+    const people = await svc.reviewers();
+    res.json({ items: people.map((u) => ({ id: u.id, displayName: u.displayName })) });
+  });
+
+  router.get(
+    "/internships/postings/:id/funnel",
+    ...guards.with("internships:read"),
+    async (req, res) => {
+      res.json(await svc.postingFunnel(idParam.parse(req.params["id"])));
+    },
+  );
+
+  async function respond(req: Request, res: Response, updated: Application) {
+    const { applicant, posting } = await svc.getApplication(updated.id);
+    res.json({ application: adminApplicationDto(updated, applicant, posting, viewerOf(res)) });
+  }
+
+  router.put(`${at}/reviewers`, ...guards.with("internships:review"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const { reviewerIds } = reviewersSchema.parse(req.body);
+    const id = idParam.parse(req.params["id"]);
+    await respond(
+      req,
+      res,
+      await svc.organise(actor.user, id, { reviewerIds }, "replace", actor.ctx),
+    );
+  });
+  router.put(`${at}/tags`, ...guards.with("internships:review"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const { tags } = tagsSchema.parse(req.body);
+    const id = idParam.parse(req.params["id"]);
+    await respond(req, res, await svc.organise(actor.user, id, { tags }, "replace", actor.ctx));
+  });
+  router.put(`${at}/scorecard`, ...guards.with("internships:review"), async (req, res) => {
+    const actor = actorOf(deps, req, res);
+    const { scores } = scorecardSchema.parse(req.body);
+    const id = idParam.parse(req.params["id"]);
+    await respond(req, res, await svc.score(actor.user, id, scores, actor.ctx));
+  });
+
+  router.post(
+    "/internships/applications/bulk-organise",
+    ...guards.with("internships:review"),
+    async (req, res) => {
+      const actor = actorOf(deps, req, res);
+      const { ids, addTags, addReviewers } = organiseSchema.parse(req.body);
+      const results: { id: string; ok: boolean; code?: string }[] = [];
+      for (const id of new Set(ids)) {
+        try {
+          await svc.organise(
+            actor.user,
+            id,
+            {
+              ...(addTags.length > 0 ? { tags: addTags } : {}),
+              ...(addReviewers.length > 0 ? { reviewerIds: addReviewers } : {}),
+            },
+            "add",
+            actor.ctx,
+          );
+          results.push({ id, ok: true });
+        } catch (err) {
+          results.push({ id, ok: false, code: err instanceof AppError ? err.code : "FAILED" });
+        }
+      }
+      const done = results.filter((r) => r.ok).length;
+      res.json({ results, done, failed: results.length - done });
     },
   );
 
@@ -290,7 +442,7 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         actor.ctx,
       );
       const { applicant, posting } = await svc.getApplication(updated.id);
-      res.json({ application: adminApplicationDto(updated, applicant, posting) });
+      res.json({ application: adminApplicationDto(updated, applicant, posting, viewerOf(res)) });
     },
   );
 
@@ -308,7 +460,9 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         actor.ctx,
       );
       const { applicant, posting } = await svc.getApplication(updated.id);
-      res.status(201).json({ application: adminApplicationDto(updated, applicant, posting) });
+      res
+        .status(201)
+        .json({ application: adminApplicationDto(updated, applicant, posting, viewerOf(res)) });
     },
   );
 
@@ -323,7 +477,7 @@ export function createInternshipsAdminRouter(deps: AdminDeps, guards: StaffGuard
         actor.ctx,
       );
       const { applicant, posting } = await svc.getApplication(updated.id);
-      res.json({ application: adminApplicationDto(updated, applicant, posting) });
+      res.json({ application: adminApplicationDto(updated, applicant, posting, viewerOf(res)) });
     },
   );
 

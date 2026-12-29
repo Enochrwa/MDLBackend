@@ -195,6 +195,7 @@ export function createSystemAdminRouter(deps: AdminDeps, guards: StaffGuards): R
       leadsByStatus,
       leadsByKind,
       overdue,
+      waiting,
       funnel,
       queue,
       courseCounts,
@@ -209,6 +210,7 @@ export function createSystemAdminRouter(deps: AdminDeps, guards: StaffGuards): R
       deps.leads.countByStatus(),
       deps.leads.countByKind(),
       deps.leads.overdueCount(deps.now()),
+      deps.leads.waitingCount(deps.now()),
       deps.referrals.funnel(since),
       deps.referrals.list({ page: 1, pageSize: 1, status: "needs_review" }),
       deps.catalogueAdmin.countCourses(),
@@ -233,7 +235,12 @@ export function createSystemAdminRouter(deps: AdminDeps, guards: StaffGuards): R
     res.json({
       days,
       users,
-      leads: { byStatus: leadsByStatus, byKind: leadsByKind, overdueFollowUps: overdue },
+      leads: {
+        byStatus: leadsByStatus,
+        byKind: leadsByKind,
+        overdueFollowUps: overdue,
+        waitingForReply: waiting,
+      },
       referrals: {
         funnel,
         reviewQueue: queue.total,
@@ -329,9 +336,13 @@ export function createSystemAdminRouter(deps: AdminDeps, guards: StaffGuards): R
           from: isoDate.optional(),
           to: isoDate.optional(),
           q: z.string().max(100).optional(),
+          waiting: z.enum(["true"]).optional(),
         })
         .parse(req.query);
-      const rows = await deps.leads.exportRows(q, LIMIT);
+      const rows = await deps.leads.exportRows(
+        { ...q, waiting: q.waiting === "true", now: deps.now() },
+        LIMIT,
+      );
       csv = toCsv(
         [
           "id",

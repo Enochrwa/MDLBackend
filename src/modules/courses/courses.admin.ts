@@ -90,6 +90,8 @@ export interface CatalogueAdminRepository {
     visible: boolean;
   }): Promise<Category | null>;
   listCourses(query: CourseListQuery): Promise<Page<Course>>;
+  /** Ids of courses whose title starts with `prefix`, for searching staff lists by course. */
+  courseIdsByTitlePrefix(prefix: string): Promise<string[]>;
   findCourseById(id: string): Promise<Course | null>;
   /** The course a section belongs to, or null. Used to check ownership before a section is changed. */
   findSectionById(id: string): Promise<Section | null>;
@@ -182,6 +184,14 @@ export function createMongoCatalogueAdminRepository(): CatalogueAdminRepository 
         if (dup(e)) throw new SlugTakenError();
         throw e;
       }
+    },
+    async courseIdsByTitlePrefix(prefix) {
+      const docs = await CourseModel.find({
+        title: trusted({ $regex: `^${escapeRegex(prefix)}`, $options: "i" }),
+      } as never)
+        .select({ _id: 1 })
+        .lean();
+      return docs.map((d) => String(d._id));
     },
     async listCourses({ q, status, categoryId, ownerId, page, pageSize }) {
       const f: Record<string, unknown> = {};

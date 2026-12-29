@@ -29,6 +29,10 @@ export const PUBLIC_ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 
 export interface CertificateListQuery extends PageRequest {
   status?: "valid" | "revoked" | undefined;
+  /** Start of a learner name or course title as printed on the certificate. */
+  q?: string | undefined;
+  /** With `q`: certificates of these accounts match too (found by email or current name). */
+  userIds?: string[] | undefined;
 }
 
 export interface CertificateRepository {

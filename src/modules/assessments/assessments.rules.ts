@@ -115,3 +115,7 @@ export function gradeQuiz(quiz: QuizSpec, answers: Record<string, string[]>): Gr
 /** After a pass, or once every attempt is used, the learner may see the answers and explanations. Never before. */
 export const mayRevealAnswers = (passed: boolean, used: number, max: number): boolean =>
   passed || used >= max;
+
+/** Extra tries per learner and quiz, and how long after a grant the try opens. */
+export const MAX_QUIZ_GRANTS = 5;
+export const GRANT_WAIT_MS = 24 * 60 * 60 * 1000;

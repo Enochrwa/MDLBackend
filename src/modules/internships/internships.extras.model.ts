@@ -79,3 +79,25 @@ const alertSchema = new Schema(
 alertSchema.index({ userId: 1 }, { unique: true });
 alertSchema.index({ active: 1 });
 export const AlertModel = model("InternshipAlert", alertSchema);
+
+const deliverySchema = new Schema(
+  {
+    postingId: { type: Schema.Types.ObjectId, required: true },
+    userId: { type: Schema.Types.ObjectId, required: true },
+    status: {
+      type: String,
+      enum: ["pending", "sending", "sent", "skipped", "failed"],
+      required: true,
+    },
+    tries: { type: Number, required: true, min: 0 },
+    notBefore: { type: Date, required: true },
+    createdAt: { type: Date, required: true },
+  },
+  OPTS,
+);
+deliverySchema.index({ postingId: 1, userId: 1 }, { unique: true });
+deliverySchema.index({ status: 1, notBefore: 1 });
+deliverySchema.index({ userId: 1 });
+// The queue forgets itself: nothing here is needed after a month.
+deliverySchema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
+export const AlertDeliveryModel = model("InternshipAlertDelivery", deliverySchema);

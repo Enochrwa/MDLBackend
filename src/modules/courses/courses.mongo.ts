@@ -1,4 +1,4 @@
-import { trusted } from "mongoose";
+import { Types, trusted } from "mongoose";
 import {
   CategoryModel,
   CourseModel,
@@ -398,12 +398,17 @@ export function createMongoEnrolmentRepository(): EnrolmentRepository {
         { $set: { "access.state": "locked" }, $unset: { "access.via": 1, "access.unlockedAt": 1 } },
       );
     },
-    async list({ courseId, userId, status, accessState, page, pageSize }) {
+    async list({ courseId, userId, status, accessState, match, page, pageSize }) {
       const filter: Record<string, unknown> = {};
       if (courseId) filter["courseId"] = courseId;
       if (userId) filter["userId"] = userId;
       if (status) filter["status"] = status;
       if (accessState) filter["access.state"] = accessState;
+      if (match)
+        filter["$or"] = [
+          { userId: trusted({ $in: match.userIds.filter((i) => Types.ObjectId.isValid(i)) }) },
+          { courseId: trusted({ $in: match.courseIds.filter((i) => Types.ObjectId.isValid(i)) }) },
+        ];
       const [docs, total] = await Promise.all([
         EnrolmentModel.find(filter)
           .sort({ lastActivityAt: -1 })

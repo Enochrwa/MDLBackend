@@ -1,3 +1,5 @@
+import { REPLY_WORKING_DAYS } from "../leads/leads.times.js";
+import type { DeliveryMail } from "./mailer.js";
 /** Plain, accessible transactional emails. Every interpolated value is HTML-escaped. */
 export interface Mail {
   subject: string;
@@ -35,6 +37,10 @@ function build(subject: string, intro: string, link: string | undefined, outro: 
 }
 
 const INTERNSHIP_COPY: Record<string, { subject: string; body: string }> = {
+  message: {
+    subject: "A new message about your application",
+    body: "Our team has written to you. Sign in to read it and reply. Please do not reply to this email.",
+  },
   received: {
     subject: "We received your internship application",
     body: "Thank you for applying. Our team will review your application. Receiving this email does not guarantee a place: we can only accept interns when we have a suitable project and a supervisor.",
@@ -116,7 +122,44 @@ const SECURITY_COPY: Record<string, { subject: string; body: string }> = {
   },
 };
 
+const LEAD_KIND_WORDS: Record<string, string> = {
+  contact: "Contact messages",
+  service_request: "Service requests",
+  partner_inquiry: "Partner enquiries",
+  course_interest: "Course interest",
+  internship_interest: "Internship interest",
+  career_application: "Career applications",
+};
+
 export const templates = {
+  leadReceived: (): Mail =>
+    build(
+      "We received your message",
+      `Thank you for contacting Minds Digital Legacy. Your message has arrived, and we aim to reply within ${String(REPLY_WORKING_DAYS)} working days (Monday to Friday, Kigali time).`,
+      undefined,
+      "This is an automatic message. If you did not contact us, you can ignore it.",
+    ),
+
+  leadDigest: (counts: Record<string, number>, link: string): Mail => {
+    const lines = Object.entries(LEAD_KIND_WORDS)
+      .filter(([kind]) => (counts[kind] ?? 0) > 0)
+      .map(([kind, words]) => `${words}: ${String(counts[kind])}`);
+    return build(
+      "New enquiries since yesterday",
+      `${lines.join(". ")}. Open the console to read and answer them.`,
+      link,
+      "You get this because your role can read enquiries. You can switch it off under My account.",
+    );
+  },
+
+  reviewReminder: (counts: { mine: number; unassigned: number }, link: string): Mail =>
+    build(
+      "Applications are waiting",
+      `Waiting more than a week: ${String(counts.mine)} assigned to you, ${String(counts.unassigned)} with no reviewer. Open the console to review them.`,
+      link,
+      "You get this because your role can review applications. You can switch it off under My account.",
+    ),
+
   opsAlert: (rule: string, summary: string): Mail =>
     build(
       `MDL alert: ${rule}`,
@@ -177,12 +220,35 @@ export const templates = {
   /** Sprint 9. Fixed text per kind; only the recipient's name and one staff-entered title are interpolated. */
   delivery: (
     name: string,
-    kind: "lead_declined" | "satisfaction_request" | "review_due" | "organisation_invite",
+    kind: DeliveryMail,
     subject: string | undefined,
     link: string | undefined,
   ): Mail => {
     const what = subject ?? "this";
+    const footer =
+      "You can turn off coursework email under My account, Privacy. Security messages are always sent.";
     switch (kind) {
+      case "assignment_accepted":
+        return build(
+          `Assignment accepted: ${what}`,
+          `Hello ${name}. Your assignment in ${what} was accepted. Open the lesson to carry on.`,
+          link,
+          footer,
+        );
+      case "assignment_revision":
+        return build(
+          `Please revise your assignment: ${what}`,
+          `Hello ${name}. Your assignment in ${what} needs some changes. Open the lesson to read the feedback and send it again.`,
+          link,
+          footer,
+        );
+      case "quiz_reopened":
+        return build(
+          `One more quiz attempt: ${what}`,
+          `Hello ${name}. You have been given one more attempt at a quiz in ${what}. It opens 24 hours after it was given, so you have time to review.`,
+          link,
+          footer,
+        );
       case "lead_declined":
         return build(
           "About your request to Minds Digital Legacy",

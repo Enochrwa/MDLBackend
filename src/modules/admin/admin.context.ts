@@ -1,3 +1,4 @@
+import type { ThreadService } from "../internships/internships.thread.js";
 import type { SearchNotifier } from "../seo/indexNow.js";
 import type { RequestHandler, Request, Response } from "express";
 import { AppError, getRequestId } from "../../core/errors.js";
@@ -44,7 +45,10 @@ import type { SecretBox } from "./totp.js";
 /** Staff must have passed the second factor within this window. Matches the admin session idle limit. */
 export const MFA_FRESH_MS = 12 * 60 * 60 * 1000;
 
+import type { LessonFeedbackRepository } from "../lessonFeedback/lessonFeedback.types.js";
+
 export interface AdminDeps {
+  lessonFeedback: LessonFeedbackRepository;
   auth: AuthService;
   cookie: SessionCookieConfig;
   users: UserRepository;
@@ -62,6 +66,7 @@ export interface AdminDeps {
   leads: LeadAdminRepository;
   referrals: ReferralRepository;
   referralService: ReferralService;
+  thread: ThreadService;
   internships: InternshipService;
   access: AccessService;
   entitlements: EntitlementRepository;

@@ -138,12 +138,15 @@ export function memoryFeedback(): FeedbackRepository & { all: Feedback[] } {
       return Promise.resolve({ ...row });
     },
     findById: (id) => Promise.resolve(all.find((f) => f.id === id) ?? null),
-    list({ page, pageSize, status, category }) {
+    list({ page, pageSize, status, category, q, userIds }) {
       const rows = all
         .filter(
           (f) =>
             (status === undefined || f.status === status) &&
-            (category === undefined || f.category === category),
+            (category === undefined || f.category === category) &&
+            (q === undefined ||
+              (userIds ?? []).includes(f.userId) ||
+              (q.startsWith("/") && f.path.startsWith(q))),
         )
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
       return Promise.resolve(paginate(rows, { page, pageSize }));

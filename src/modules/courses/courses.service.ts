@@ -58,6 +58,12 @@ const enrolmentRequired = (): AppError =>
 const courseLocked = (): AppError =>
   new AppError(403, "COURSE_LOCKED", "This course is not unlocked for you yet.");
 
+export interface AttentionItem {
+  type: "revision" | "locked_quiz";
+  course: { slug: string; title: string };
+  lesson: { slug: string; title: string };
+}
+
 export function createCoursesService(deps: CoursesDeps) {
   const { catalogue, enrolments, progress, audit } = deps;
   const now = deps.now ?? ((): Date => new Date());
@@ -387,6 +393,10 @@ export function createCoursesService(deps: CoursesDeps) {
         lesson.kind === "quiz" && owner !== undefined
           ? ((await deps.attempts?.listForLesson(owner, lesson.id)) ?? [])
           : [];
+      const grants =
+        lesson.kind === "quiz" && owner !== undefined
+          ? ((await deps.attempts?.listGrants(owner, lesson.id)) ?? [])
+          : [];
       const submission =
         lesson.kind === "assignment" && owner !== undefined
           ? await deps.submissions?.find(owner, lesson.id)
@@ -398,7 +408,9 @@ export function createCoursesService(deps: CoursesDeps) {
           ? {}
           : {
               quiz: toLearnerQuiz(lesson.quiz),
-              ...(owner === undefined ? {} : { quizState: toQuizState(lesson.quiz, attempts) }),
+              ...(owner === undefined
+                ? {}
+                : { quizState: toQuizState(lesson.quiz, attempts, grants, now()) }),
             }),
         ...(lesson.assignment === undefined
           ? {}
@@ -494,6 +506,46 @@ export function createCoursesService(deps: CoursesDeps) {
       return out;
     },
 
+    /**
+     * What is holding up a course still under way (Sprint 18, U1): work sent back for changes, and quizzes with no
+     * attempt left. Only the learner's own records, and only published lessons of courses they can still open.
+     */
+    async attention(userId: string): Promise<AttentionItem[]> {
+      const open = (await enrolments.listForUser(userId)).filter(
+        (e) => e.status === "active" && e.access.state === "unlocked",
+      );
+      if (open.length === 0) return [];
+      const [attempts, submissions, grants, courses] = await Promise.all([
+        deps.attempts?.listForUser(userId) ?? Promise.resolve([]),
+        deps.submissions?.listForUser(userId) ?? Promise.resolve([]),
+        deps.attempts?.listGrantsForUser(userId) ?? Promise.resolve([]),
+        catalogue.findCoursesByIds(open.map((e) => e.courseId)),
+      ]);
+      const out: AttentionItem[] = [];
+      // A course taken back to draft cannot be opened, so it is not offered (see hasAccess).
+      for (const course of courses.filter((c) => c.status !== "draft")) {
+        const sentBack = submissions.filter(
+          (x) => x.courseId === course.id && x.status === "needs_revision",
+        );
+        const tried = attempts.filter((a) => a.courseId === course.id);
+        if (sentBack.length === 0 && tried.length === 0) continue;
+        for (const lesson of await catalogue.listPublishedLessons(course.id)) {
+          const item = (type: AttentionItem["type"]): AttentionItem => ({
+            type,
+            course: { slug: course.slug, title: course.title },
+            lesson: { slug: lesson.slug, title: lesson.title },
+          });
+          if (sentBack.some((x) => x.lessonId === lesson.id)) out.push(item("revision"));
+          if (lesson.quiz === undefined) continue;
+          const mine = tried.filter((a) => a.lessonId === lesson.id);
+          const cap =
+            lesson.quiz.maxAttempts + grants.filter((g) => g.lessonId === lesson.id).length;
+          if (mine.length >= cap && !mine.some((a) => a.passed)) out.push(item("locked_quiz"));
+        }
+      }
+      return out;
+    },
+
     /** Learning data for the self-service export: plain facts, readable without our code. */
     async exportLearning(userId: string) {
       const [allEnrolments, rows, attempts, submissions] = await Promise.all([
@@ -534,6 +586,7 @@ export function createCoursesService(deps: CoursesDeps) {
             lessonsByCourse.get(r.courseId)?.find((l) => l.id === r.lessonId)?.slug ??
             "(retired lesson)",
           status: r.status,
+          ...(r.positionSec === undefined ? {} : { positionSec: r.positionSec }),
           firstStartedAt: r.firstStartedAt.toISOString(),
           ...(r.completedAt === undefined ? {} : { completedAt: r.completedAt.toISOString() }),
         })),
@@ -546,6 +599,13 @@ export function createCoursesService(deps: CoursesDeps) {
           passed: a.passed,
           answers: a.answers,
           submittedAt: a.submittedAt.toISOString(),
+        })),
+        // Extra quiz tries staff gave this learner. Who gave them is staff data and is left out.
+        quizGrants: ((await deps.attempts?.listGrantsForUser(userId)) ?? []).map((g) => ({
+          course: slugOf(g.courseId),
+          lesson: lessonSlugOf(g.courseId, g.lessonId),
+          reason: g.reason,
+          grantedAt: g.grantedAt.toISOString(),
         })),
         assignmentSubmissions: submissions.map((x) => ({
           course: slugOf(x.courseId),

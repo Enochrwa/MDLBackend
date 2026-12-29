@@ -163,6 +163,15 @@ export function createHttpMailer(
         to,
         templates.internshipUpdate(name, title, kind, `${config.webBaseUrl}/account/internships`),
       ),
+    sendLeadReceived: (to) => deliver("lead_received", to, templates.leadReceived()),
+    sendLeadDigest: (to, counts) =>
+      deliver("lead_digest", to, templates.leadDigest(counts, `${config.webBaseUrl}/admin/leads`)),
+    sendReviewReminder: (to, counts) =>
+      deliver(
+        "review_reminder",
+        to,
+        templates.reviewReminder(counts, `${config.webBaseUrl}/admin/internships/applications`),
+      ),
     sendDelivery: (to, name, kind, opts) =>
       deliver(
         `delivery_${kind}`,

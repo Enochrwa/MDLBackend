@@ -87,6 +87,10 @@ export interface NotificationPrefs {
   email: boolean;
   inApp: boolean;
   push: boolean;
+  /** Daily new-enquiry mail, for staff who can read leads. On unless switched off. */
+  leadDigest?: boolean | undefined;
+  /** Weekly mail to reviewers about waiting applications (Sprint 22). On unless switched off. */
+  reviewDigest?: boolean | undefined;
 }
 
 export interface AvatarMeta {

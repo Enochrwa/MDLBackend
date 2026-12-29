@@ -84,7 +84,30 @@ export interface AlertRepository {
   get(userId: string): Promise<InternshipAlert | null>;
   upsert(alert: InternshipAlert): Promise<InternshipAlert>;
   remove(userId: string): Promise<boolean>;
-  listActive(limit: number): Promise<InternshipAlert[]>;
+  /** Active alerts ordered by user id, so a caller can walk every one in pages. */
+  listActive(limit: number, afterUserId?: string): Promise<InternshipAlert[]>;
+}
+
+export interface AlertDelivery {
+  id: string;
+  postingId: string;
+  userId: string;
+  tries: number;
+}
+
+/**
+ * The queue of alert emails still to send, one row per posting and person, so nobody is skipped and nobody is mailed
+ * twice. A row is claimed before the mail goes out: if the process dies in between, that one mail is not repeated.
+ */
+export interface AlertDeliveryRepository {
+  /** Adds the people not already queued for this posting. */
+  enqueue(postingId: string, userIds: string[], now: Date): Promise<void>;
+  /** Atomically takes one row that is due, or null. */
+  claim(now: Date): Promise<AlertDelivery | null>;
+  finish(id: string, outcome: "sent" | "skipped"): Promise<void>;
+  /** Puts a row back to try again later, or gives up on it after the last try. */
+  retry(id: string, notBefore: Date | null): Promise<void>;
+  pendingCount(): Promise<number>;
 }
 
 /** Everything the "easier applying" features store about one person. Deleted together on account purge. */
@@ -93,5 +116,6 @@ export interface ExtrasRepositories {
   drafts: DraftRepository;
   saves: SaveRepository;
   alerts: AlertRepository;
+  alertDeliveries: AlertDeliveryRepository;
   removeAllForUser(userId: string): Promise<Record<string, number>>;
 }

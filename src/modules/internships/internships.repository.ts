@@ -11,6 +11,7 @@ import type {
   Posting,
   PostingStatus,
   ReviewNote,
+  Scorecard,
   SupervisorFeedback,
 } from "./internships.types.js";
 
@@ -47,12 +48,20 @@ export interface ApplicationListQuery extends PageRequest {
   status?: ApplicationStatus | undefined;
   userId?: string | undefined;
   /** `match` puts the best skill match first (then oldest), `oldest` puts the longest waiting first. */
-  sort?: "newest" | "oldest" | "match" | undefined;
+  sort?: "newest" | "oldest" | "match" | "score" | undefined;
+  tag?: string | undefined;
+  /** A staff user id, or "none" for applications nobody is assigned to. */
+  reviewer?: string | undefined;
   /** Only applications created before this moment (for "waiting more than 7 days"). */
   createdBefore?: Date | undefined;
+  /** A search: only these applicants. */
+  userIds?: string[] | undefined;
+  /** Only applications with an unanswered message. */
+  awaiting?: boolean | undefined;
 }
 
 export interface ApplicationPatch {
+  awaitingReply?: boolean;
   messageToApplicant?: string | undefined;
   agreementAcceptedAt?: Date;
   agreementVersion?: string;
@@ -87,6 +96,13 @@ export interface ApplicationRepository {
   countOpenByUser(userId: string): Promise<number>;
   /** Applications in `submitted` older than `before`: reviews that are waiting too long. */
   countWaiting(before: Date): Promise<number>;
+  setSelection(
+    id: string,
+    patch: { reviewerIds?: string[]; tags?: string[] },
+    now: Date,
+  ): Promise<Application | null>;
+  /** Replaces this reviewer's scorecard and stores the new average. */
+  setScorecard(id: string, card: Scorecard, now: Date): Promise<Application | null>;
   setInterview(id: string, interview: InterviewDetails, now: Date): Promise<Application | null>;
 }
 

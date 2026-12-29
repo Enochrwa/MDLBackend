@@ -1,3 +1,4 @@
+import { createMongoThreadRepository } from "./modules/internships/internships.thread.mongo.js";
 import { createApp } from "./app.js";
 import { ConfigError, loadEnv } from "./config/env.js";
 import { createLogger } from "./core/logger.js";
@@ -21,6 +22,7 @@ import {
   createMongoUnlockCodeRepository,
 } from "./modules/access/access.mongo.js";
 import { createMongoFeedbackRepository } from "./modules/feedback/feedback.mongo.js";
+import { createMongoNoticeRepository } from "./modules/notices/notices.mongo.js";
 import { createMongoPilotInviteRepository } from "./modules/pilot/pilot.mongo.js";
 import { createMongoSettingsRepository } from "./modules/settings/settings.mongo.js";
 import { createMongoLeadRepository } from "./modules/leads/leads.repository.js";
@@ -51,6 +53,9 @@ import { createMongoDelivery } from "./modules/delivery/delivery.mongo.js";
 import { createProjectService } from "./modules/projects/projects.service.js";
 import { createExtrasService } from "./modules/internships/internships.extras.service.js";
 import { createPurgeService, schedule } from "./modules/retention/purge.js";
+import { createMongoLessonFeedbackRepository } from "./modules/lessonFeedback/lessonFeedback.mongo.js";
+import { createReviewReminders } from "./modules/internships/internships.reminders.js";
+import { createLeadDigest } from "./modules/leads/leads.digest.js";
 import { createMongoPurgeStore } from "./modules/retention/purge.mongo.js";
 
 const SHUTDOWN_GRACE_MS = 10_000;
@@ -183,6 +188,30 @@ async function main(): Promise<void> {
       ? schedule(() => monitor.checkAudit(), 5 * 60_000, logger)
       : undefined;
 
+  // Staff hear about new enquiries once a day (Sprint 19, S2). Safe on several instances: see leads.digest.ts.
+  const digest = createLeadDigest({
+    leads: createMongoLeadAdminRepository(),
+    users: createMongoUserRepository(),
+    store: rateStore,
+    mailer,
+  });
+  const digestTimer =
+    env.MONGODB_URI !== undefined && env.LEAD_DIGEST_INTERVAL_MINUTES > 0
+      ? schedule(() => digest.run(), env.LEAD_DIGEST_INTERVAL_MINUTES * 60_000, logger)
+      : undefined;
+
+  // Reviewers hear weekly about applications left waiting (Sprint 22). Uses the same interval as internship upkeep.
+  const reminders = createReviewReminders({
+    applications: createMongoApplicationRepository(),
+    users: createMongoUserRepository(),
+    store: rateStore,
+    mailer,
+  });
+  const reminderTimer =
+    env.MONGODB_URI !== undefined && env.INTERNSHIP_AUTOMATION_INTERVAL_MINUTES > 0
+      ? schedule(() => reminders.run(), env.INTERNSHIP_AUTOMATION_INTERVAL_MINUTES * 60_000, logger)
+      : undefined;
+
   const app = createApp({
     rateStore,
     env,
@@ -195,6 +224,7 @@ async function main(): Promise<void> {
     catalogue: createMongoCatalogueRepository(),
     catalogueAdmin: createMongoCatalogueAdminRepository(),
     quizAttempts: createMongoQuizAttemptRepository(),
+    lessonFeedback: createMongoLessonFeedbackRepository(),
     submissions: createMongoSubmissionRepository(),
     certificates: createMongoCertificateRepository(),
     instructorAgreements: createMongoAgreementRepository(),
@@ -206,12 +236,14 @@ async function main(): Promise<void> {
     internshipExtras: createMongoExtras(),
     internshipPostings: createMongoPostingRepository(),
     internshipApplications: createMongoApplicationRepository(),
+    internshipThread: createMongoThreadRepository(),
     internshipPlacements: createMongoPlacementRepository(),
     entitlements: createMongoEntitlementRepository(),
     unlockCodes: createMongoUnlockCodeRepository(),
     settings: createMongoSettingsRepository(),
     pilotInvites: createMongoPilotInviteRepository(),
     feedback: createMongoFeedbackRepository(),
+    notices: createMongoNoticeRepository(),
     delivery,
     enrolments: createMongoEnrolmentRepository(),
     progress: createMongoProgressRepository(),
@@ -248,6 +280,8 @@ async function main(): Promise<void> {
     housekeepingTimer?.stop();
     projectTimer?.stop();
     monitorTimer?.stop();
+    digestTimer?.stop();
+    reminderTimer?.stop();
     const force = setTimeout(() => {
       logger.error("forced shutdown after grace period");
       process.exit(1);
