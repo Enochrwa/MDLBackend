@@ -1,4 +1,7 @@
-# Internships module (Sprint 4)
+# Internships module
+
+Started in Sprint 4. Messages, CVs, selection rounds and career applications were added in Sprints 20 to 22
+(ADRs 0025 and 0026); this file lists the core rules, not every endpoint.
 
 Supervised internships, end to end: postings, applications, staff review, placements and supervisor feedback.
 Proposal anchor: section 4.3 (no guarantees, no placement without a supervisor, age safeguards, limited intern numbers).

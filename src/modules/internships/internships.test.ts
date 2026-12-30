@@ -373,6 +373,10 @@ describe("applicant privacy", () => {
     expect(first.status).toBe(200);
     expect(json<{ application: { status: string } }>(first).application.status).toBe("withdrawn");
     expect((await post(t, ada.cookie, `/applications/${id}/withdraw`)).status).toBe(409);
+    // Applying again is refused out loud, not answered with the old application.
+    const again = await apply(t, ada.cookie, posting.slug);
+    expect(again.status).toBe(409);
+    expect(t.internships.internshipApplications.all).toHaveLength(1);
   });
 });
 

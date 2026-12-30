@@ -316,6 +316,13 @@ export function createInternshipService(deps: InternshipServiceDeps) {
       if (posting === null || posting.status !== "published") throw notFound();
 
       const existing = await applications.findByPostingAndUser(posting.id, user.id);
+      if (existing?.status === "withdrawn") {
+        throw new AppError(
+          409,
+          "APPLICATION_WITHDRAWN",
+          "You withdrew your application for this internship, so you cannot apply to it again.",
+        );
+      }
       if (existing !== null) return { application: existing, created: false, posting };
 
       const problem = checkEligibility(

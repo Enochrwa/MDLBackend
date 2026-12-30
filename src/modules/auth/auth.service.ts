@@ -115,7 +115,10 @@ export interface AuthDeps {
    * Says whether another message of this kind may go to this address. Anyone can ask for these mails for
    * any address, from any number of machines, so a per-IP limit is not enough.
    */
-  mailBudget?: (purpose: "verify" | "reset" | "existing", email: string) => Promise<boolean>;
+  mailBudget?: (
+    purpose: "verify" | "reset" | "existing" | "guardian",
+    email: string,
+  ) => Promise<boolean>;
   now?: () => Date;
 }
 
@@ -325,16 +328,28 @@ export function createAuthService(deps: AuthDeps) {
       await safely(() => deps.hooks?.activated?.(userId));
     },
 
-    /** For people whose first verification mail was lost. Same answer whether or not the address exists. */
+    /**
+     * For people whose first mail was lost or expired: the verification link, and for an under-16 still waiting,
+     * the guardian's consent link too. Same answer whether or not the address exists.
+     */
     async resendVerification(email: string, ctx: RequestContext): Promise<void> {
       const user = await users.findByEmail(email);
-      if (
-        user !== null &&
-        user.deletedAt === undefined &&
-        user.emailVerifiedAt === undefined &&
-        (await mayMail("verify", email))
-      ) {
-        await mailer.sendVerification(user.email, await issueToken(user.id, "verify_email"));
+      if (user !== null && user.deletedAt === undefined) {
+        if (user.emailVerifiedAt === undefined && (await mayMail("verify", email))) {
+          await mailer.sendVerification(user.email, await issueToken(user.id, "verify_email"));
+        }
+        if (
+          user.ageBracket === "under_16" &&
+          user.guardian !== undefined &&
+          user.guardian.consentAt === undefined &&
+          (await mayMail("guardian", user.guardian.email))
+        ) {
+          await mailer.sendGuardianConsent(
+            user.guardian.email,
+            user.displayName,
+            await issueToken(user.id, "guardian_consent"),
+          );
+        }
       }
       await record("auth.verify_email", ctx, "failure", user?.id, { reason: "resend_requested" });
     },

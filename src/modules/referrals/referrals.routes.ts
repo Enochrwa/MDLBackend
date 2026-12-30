@@ -40,6 +40,7 @@ export function createReferralsRouter({
     res.json({
       registrationOpen: s.registration.open,
       referralEnabled: s.referral.enabled,
+      referralThreshold: s.referral.threshold,
       announcement:
         s.announcement.enabled && s.announcement.message !== "" ? s.announcement.message : null,
     });

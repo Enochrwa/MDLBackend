@@ -51,7 +51,7 @@ const INTERNSHIP_COPY: Record<string, { subject: string; body: string }> = {
   },
   interview: {
     subject: "Interview for your internship application",
-    body: "We would like to talk to you. Sign in to see the status of your application; we will contact you about the time.",
+    body: "We would like to talk to you. Sign in and open My internships to see the time and how we will meet.",
   },
   offered: {
     subject: "You have an internship offer",

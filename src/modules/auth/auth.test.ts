@@ -172,6 +172,24 @@ describe("resend verification", () => {
   });
 });
 
+describe("resend for an under-16", () => {
+  it("also resends the guardian's consent link until consent is given", async () => {
+    const t = setup();
+    await t.register({ ageBracket: "under_16", guardianEmail: "parent@example.rw" });
+    await t.verify();
+    const resend = () =>
+      t.api.post("/api/v1/auth/verify-email/resend").send({ email: registration.email });
+    const guardianMails = () => t.mailer.sent.filter((m) => m.kind === "guardian").length;
+    expect((await resend()).status).toBe(202);
+    expect(guardianMails()).toBe(2);
+    await t.api
+      .post("/api/v1/auth/guardian/confirm")
+      .send({ token: t.tokenOf("guardian", "parent@example.rw") });
+    await resend();
+    expect(guardianMails()).toBe(2);
+  });
+});
+
 describe("email verification", () => {
   it("works once and only once", async () => {
     const t = setup();

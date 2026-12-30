@@ -80,7 +80,7 @@ export interface ProfileSnapshot {
 export const INTERVIEW_MODES = ["onsite", "online", "phone"] as const;
 export type InterviewMode = (typeof INTERVIEW_MODES)[number];
 
-/** Shown to the applicant (and offered as a calendar file) when staff invite them to interview. */
+/** Shown to the applicant when staff invite them to interview. */
 export interface InterviewDetails {
   at: Date;
   mode: InterviewMode;

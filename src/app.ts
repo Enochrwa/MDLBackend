@@ -417,6 +417,7 @@ export function createApp(deps: AppDeps): Express {
       humanCheck,
       limiter: sharedLimiter("auth", 15 * 60_000, env.RATE_LIMIT_AUTH_PER_15MIN),
       emailCodeLimiter: sharedLimiter("mfa-email", 15 * 60_000, 5),
+      usernameLimiter: sharedLimiter("username-check", 15 * 60_000, 120),
       registrationOpen,
       pilotPrecheck: (code) => pilot.precheck(code),
     }),

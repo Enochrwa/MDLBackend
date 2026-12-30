@@ -28,6 +28,8 @@ interface Deps {
   humanCheck?: HumanCheck | undefined;
   /** Stricter cap on "email me a code" requests, so the form cannot be used to flood a mailbox. */
   emailCodeLimiter?: RequestHandler;
+  /** The live "is this username free" check has its own budget, so typing never uses up sign-in attempts. */
+  usernameLimiter?: RequestHandler;
   /** Emergency switch from settings: false refuses new sign-ups. */
   registrationOpen?: () => Promise<boolean>;
   /** Pilot: refuses a sign-up without a usable invitation (see modules/pilot). */
@@ -41,6 +43,7 @@ export function createAuthRouter({
   limiter,
   humanCheck,
   emailCodeLimiter,
+  usernameLimiter,
   registrationOpen,
   pilotPrecheck,
 }: Deps): Router {
@@ -118,7 +121,7 @@ export function createAuthRouter({
   });
 
   /** Lets the sign-up form say "taken" before the person submits. Rate-limited; reveals only username use. */
-  router.get("/username-available", limiter, async (req, res) => {
+  router.get("/username-available", usernameLimiter ?? limiter, async (req, res) => {
     res.json(await account.usernameStatus(req.query["u"]));
   });
 
